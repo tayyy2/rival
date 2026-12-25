@@ -312,25 +312,39 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
 };
 
 const ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/outfits/`;
-const textureLoader = new THREE.TextureLoader();
 const textureCache = new Map<string, THREE.Texture>();
 const textureLoads = new Map<string, Promise<unknown>>();
 
 const mapKey = (fabric: FabricName, kind: string) => `${FABRICS[fabric].maps ?? fabric}_${kind}`;
 
+/** Decodes away from the main thread, already turned the right way up: fitted atlases use the model's own glTF UVs. */
+async function loadPicture(t: THREE.Texture, url: string, flip: boolean): Promise<void> {
+  t.flipY = false;
+  try {
+    const file = await fetch(url);
+    if (!file.ok) throw new Error(`${file.status}`);
+    t.image = await createImageBitmap(await file.blob(), {
+      imageOrientation: flip ? 'flipY' : 'none',
+      premultiplyAlpha: 'none',
+      colorSpaceConversion: 'none',
+    });
+    t.needsUpdate = true;
+  } catch (e) {
+    console.warn(`Texture ${url} failed to load`, e);
+  }
+}
+
 function texture(fabric: FabricName, kind: 'diff' | 'nor' | 'arm' | 'alpha'): THREE.Texture {
   const key = mapKey(fabric, kind);
   let t = textureCache.get(key);
   if (!t) {
-    let done: () => void = () => {};
-    textureLoads.set(key, new Promise<void>((resolve) => (done = resolve)));
-    t = textureLoader.load(`${ROOT}${key}.jpg`, done, undefined, done);
+    const { tile } = FABRICS[fabric];
+    t = new THREE.Texture();
+    textureLoads.set(key, loadPicture(t, `${ROOT}${key}.jpg`, tile > 0));
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.anisotropy = 8;
     if (kind === 'diff') t.colorSpace = THREE.SRGBColorSpace;
-    const { tile } = FABRICS[fabric];
     if (tile > 0) t.repeat.setScalar(1 / tile); // Garment UVs are in metres
-    else t.flipY = false; // Fitted atlas using the model's own glTF UVs
     textureCache.set(key, t);
   }
   return t;

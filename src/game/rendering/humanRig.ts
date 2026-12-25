@@ -7,6 +7,7 @@ import { ActiveRagdoll, BONE } from '../physics/ragdoll';
 import { ClothChains } from './cloth';
 import { lightFighter } from './fighterLight';
 import { createOutfitMaterial, loadOutfit } from './outfits';
+import { retireMaterial } from './warmUp';
 
 const ASSET_ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/`;
 const loader = new GLTFLoader();
@@ -132,6 +133,7 @@ export class HumanRig {
   private wingClock = 0;
   private readonly cloth: ClothChains;
   private readonly scale: number;
+  private readonly fighterClass: FighterClass;
   private readonly materials: THREE.MeshStandardMaterial[] = [];
   private readonly skeletons = new Set<THREE.Skeleton>();
   private readonly bones = new Map<string, BindBone>();
@@ -162,6 +164,7 @@ export class HumanRig {
 
   constructor(source: THREE.Group, fighterClass: FighterClass, playerSlot: 0 | 1, scale: number) {
     this.scale = scale;
+    this.fighterClass = fighterClass;
     const model = cloneSkinned(source) as THREE.Group;
     this.root.add(model);
     this.root.updateMatrixWorld(true);
@@ -219,7 +222,12 @@ export class HumanRig {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false; // Bind-pose bounds do not follow the ragdoll
-      if (mesh.isSkinnedMesh) this.skeletons.add(mesh.skeleton);
+      if (mesh.isSkinnedMesh) {
+        this.skeletons.add(mesh.skeleton);
+        // Only used to sort by distance; left out, three.js would skin every vertex on the CPU to find it
+        if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+        mesh.boundingSphere = mesh.geometry.boundingSphere!.clone();
+      }
       const src = mesh.material as THREE.MeshStandardMaterial;
       let mat = seen.get(src);
       if (!mat) {
@@ -569,7 +577,7 @@ export class HumanRig {
 
   public dispose(): void {
     // Geometry and textures belong to the shared model cache
-    this.materials.forEach((m) => m.dispose());
+    this.materials.forEach((m, i) => retireMaterial(`${this.fighterClass}/${i}`, m));
     this.skeletons.forEach((sk) => sk.dispose());
   }
 }

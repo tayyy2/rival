@@ -328,6 +328,15 @@ export class CinematicPipeline {
     this.renderer.setRenderTarget(null);
   }
 
+  /** Builds the shaders of objects about to join the scene in the background; resolves when they can be drawn without a wait. */
+  public async prepare(objects: THREE.Object3D[], scene: THREE.Scene, camera: THREE.Camera): Promise<void> {
+    const target = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.sceneRT);
+    const pending = objects.map((o) => this.renderer.compileAsync(o, camera, scene));
+    this.renderer.setRenderTarget(target);
+    await Promise.all(pending);
+  }
+
   public render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, time: number): void {
     this.watchFrameRate();
     const q = QUALITY[this.level];

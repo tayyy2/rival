@@ -5,6 +5,7 @@ import { getWeaponSpec } from '../weapons/definitions';
 import { MOVESETS } from '../animation/movesets';
 import { GripState, Pair, Strike } from '../animation/poseTrack';
 import { HumanRig, loadHumanModel } from './humanRig';
+import { retireMaterial } from './warmUp';
 import { SwingTrail } from './swingTrail';
 import { WeaponProp, loadShieldProp, loadWeaponProp } from './weaponProps';
 
@@ -103,6 +104,7 @@ export class StickmanVisualRig {
   private readonly pair: Pair | undefined;
   private strike: Strike = 'right';
   private weaponLength: number;
+  private readonly fighterClass: FighterClass;
   private scale: number;
   private hasEnergyShield: boolean;
   private disposables: { dispose: () => void }[] = [];
@@ -112,12 +114,15 @@ export class StickmanVisualRig {
   private maxLeftGrip = 0.45;
   private readonly props: WeaponProp[] = [];
   private isDisposed = false;
+  /** Set by the engine once the player can see this fighter. */
+  public shown = false;
   private woodMat: THREE.MeshStandardMaterial;
   /** Resolves once the realistic model is in place (or its download failed and the built-in body is shown). */
   public readonly ready: Promise<void>;
 
   constructor(opts: StickmanRigOptions) {
     this.scale = opts.scale;
+    this.fighterClass = opts.fighterClass;
     this.pair = MOVESETS[opts.fighterClass].pair;
     const s = opts.scale;
     const isP1 = opts.playerSlot === 0;
@@ -1634,6 +1639,13 @@ export class StickmanVisualRig {
     }
   }
 
+  /** What the player sees of the loaded models, for building shaders and sending textures ahead of time. */
+  public get modelParts(): THREE.Object3D[] {
+    const parts: THREE.Object3D[] = [this.weaponGroup, this.offhandGroup, this.shieldMesh];
+    if (this.human) parts.push(this.human.root);
+    return parts;
+  }
+
   public setBodyVisible(visible: boolean): void {
     if (this.human) this.human.root.visible = visible;
     this.weaponGroup.visible = visible;
@@ -1939,7 +1951,7 @@ export class StickmanVisualRig {
   public dispose(): void {
     this.isDisposed = true;
     this.human?.dispose();
-    for (const { material } of this.props) material?.dispose();
+    for (const { material } of this.props) if (material) retireMaterial(`${this.fighterClass}/weapon`, material);
     for (const trail of this.trails) trail.dispose();
     this.disposables.forEach((d) => d.dispose());
   }

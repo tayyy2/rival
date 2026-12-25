@@ -21,6 +21,7 @@ import {
 import { BLOCK_HIT_TIME, react, reactToStrike, reactionProgress, tryGetUp } from '../combat/reaction';
 import { ArenaTextures, createArenaTextures } from '../rendering/textures';
 import { ArenaBuild, buildArena } from '../maps/arena';
+import { drawUnseen, uploadTextures } from '../rendering/warmUp';
 import { CinematicPipeline } from '../rendering/cinematicPipeline';
 import { StageEnvironment } from '../rendering/stageEnvironment';
 import { BONE } from '../physics/ragdoll';
@@ -376,22 +377,63 @@ export class StrikeboundEngine {
     this.loop.start();
   }
 
+  /** Models still on show while the newly chosen fighter gets ready. */
+  private readonly outgoing: [Fighter['rig'] | null, Fighter['rig'] | null] = [null, null];
+  private isDisposed = false;
+
   private spawnFighter(slot: 0 | 1, cls: FighterClass, binding: InputBinding): Fighter {
     const f = createFighter(slot, cls, binding, this.mode, this.textures);
     this.scene.add(f.rig.group);
     this.scene.add(f.rig.trailGroup);
     if (f.rig.scarfMesh) this.scene.add(f.rig.scarfMesh);
+    f.rig.group.visible = false;
+    void this.revealFighter(f);
     return f;
+  }
+
+  /** Shows a new fighter once everything about it is on the graphics card; until then the one before it stays in view. */
+  private async revealFighter(f: Fighter): Promise<void> {
+    const { rig, id } = f;
+    const gone = () => this.isDisposed || this.fighters[id] !== f;
+    let show = () => {};
+    try {
+      await rig.ready;
+      if (gone()) return;
+      if (this.pipeline) {
+        await uploadTextures(this.renderer, rig.modelParts, gone);
+        if (gone()) return;
+        await this.pipeline.prepare(rig.modelParts, this.scene, this.camera);
+        if (gone()) return;
+        show = await drawUnseen(f.fighterClass, rig.group, rig.modelParts, gone);
+      }
+    } catch (e) {
+      console.warn('Fighter could not be prepared ahead of time', e);
+    }
+    show();
+    if (gone()) return;
+    this.dropOutgoing(id);
+    rig.group.visible = rig.shown = true;
+  }
+
+  private removeRig(rig: Fighter['rig']): void {
+    this.scene.remove(rig.group);
+    this.scene.remove(rig.trailGroup);
+    if (rig.scarfMesh) this.scene.remove(rig.scarfMesh);
+    rig.dispose();
+  }
+
+  private dropOutgoing(slot: 0 | 1): void {
+    const rig = this.outgoing[slot];
+    this.outgoing[slot] = null;
+    if (rig) this.removeRig(rig);
   }
 
   private rebuildFighterRig(slot: 0 | 1, newClass: FighterClass): void {
     const old = this.fighters[slot];
     const { roundsWon, binding, x, z, yaw } = old;
 
-    this.scene.remove(old.rig.group);
-    this.scene.remove(old.rig.trailGroup);
-    if (old.rig.scarfMesh) this.scene.remove(old.rig.scarfMesh);
-    old.rig.dispose();
+    if (old.rig.shown) this.outgoing[slot] = old.rig;
+    else this.removeRig(old.rig); // Passed over before it was ever shown
 
     const fresh = this.spawnFighter(slot, newClass, binding);
     fresh.roundsWon = roundsWon;
@@ -553,6 +595,8 @@ export class StrikeboundEngine {
   }
 
   private startRound(): void {
+    this.dropOutgoing(0);
+    this.dropOutgoing(1);
     this.scorches.length = 0;
     this.positionFightersForRound();
     this.roundTimer = 120;
@@ -2240,15 +2284,14 @@ export class StrikeboundEngine {
   }
 
   public dispose(): void {
+    this.isDisposed = true;
     this.loop.stop();
     window.removeEventListener('resize', this.onResizeBound);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.input.detach();
     for (const f of this.fighters) {
-      this.scene.remove(f.rig.group);
-      this.scene.remove(f.rig.trailGroup);
-      if (f.rig.scarfMesh) this.scene.remove(f.rig.scarfMesh);
-      f.rig.dispose();
+      this.dropOutgoing(f.id);
+      this.removeRig(f.rig);
     }
     this.effects.dispose();
     this.ultimateVfx.dispose();

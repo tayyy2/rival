@@ -98,6 +98,10 @@ function PadHints({ visible, back }: { visible: boolean; back: string }) {
   );
 }
 
+/** Hard edges on purpose: a blurred shadow on text that moves every frame makes the graphics card stall. */
+const OUTLINE = '2px 2px 0 rgba(0,0,0,0.75), -1px -1px 0 rgba(0,0,0,0.45), 1px -1px 0 rgba(0,0,0,0.45), -1px 1px 0 rgba(0,0,0,0.45)';
+const THIN_OUTLINE = '1px 1px 0 rgba(0,0,0,0.85), -1px 0 0 rgba(0,0,0,0.5)';
+
 export function GameHud({
   hud,
   padActive,
@@ -521,14 +525,14 @@ export function GameHud({
     // Clicked buttons must not keep the keyboard focus: Enter and Space are fight keys
     <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden" onMouseDown={(e) => e.preventDefault()}>
       {/* Golden parry vignette flash */}
-      {(hud.p1.parryFlash > 0.05 || hud.p2.parryFlash > 0.05) && (
-        <div
-          className="pointer-events-none fixed inset-0"
-          style={{
-            boxShadow: `inset 0 0 110px rgba(255, 209, 102, ${Math.max(hud.p1.parryFlash, hud.p2.parryFlash) * 0.4})`,
-          }}
-        />
-      )}
+      <div
+        className="pointer-events-none fixed inset-0"
+        style={{
+          background: 'radial-gradient(ellipse at center, transparent 58%, rgba(255, 209, 102, 0.42) 130%)',
+          opacity: Math.max(hud.p1.parryFlash, hud.p2.parryFlash),
+          willChange: 'opacity',
+        }}
+      />
 
       {/* World-projected subtle P1/P2 head markers */}
       {[hud.p1, hud.p2].map((f) =>
@@ -564,7 +568,7 @@ export function GameHud({
             className="font-display tabular-nums text-2xl font-extrabold italic leading-none tracking-wide"
             style={{
               color: c.color,
-              textShadow: '0 2px 6px rgba(0,0,0,0.8)',
+              textShadow: OUTLINE,
             }}
           >
             {c.text}
@@ -572,7 +576,7 @@ export function GameHud({
           {c.sub && (
             <div
               className="mt-0.5 text-[10px] font-bold tracking-wider text-[#f8fafc]"
-              style={{ textShadow: '0 1px 4px rgba(0,0,0,0.85)' }}
+              style={{ textShadow: THIN_OUTLINE }}
             >
               {c.sub}
             </div>
@@ -620,13 +624,13 @@ export function GameHud({
         <div className="fixed left-6 top-1/3 -translate-y-1/2">
           <div
             className="font-display text-5xl font-extrabold italic leading-none"
-            style={{ color: RANK_COLOR[hud.p1.comboRank], textShadow: '0 4px 12px rgba(0,0,0,0.65)' }}
+            style={{ color: RANK_COLOR[hud.p1.comboRank], textShadow: OUTLINE }}
           >
             {hud.p1.comboRank}
           </div>
           <div
             className="font-display tabular-nums text-xl font-bold leading-none text-[#f4efe6]"
-            style={{ textShadow: '0 2px 6px rgba(0,0,0,0.85)' }}
+            style={{ textShadow: THIN_OUTLINE }}
           >
             {hud.p1.comboCount} Hits
           </div>
@@ -649,13 +653,13 @@ export function GameHud({
         <div className="fixed right-6 top-1/3 -translate-y-1/2 text-right">
           <div
             className="font-display text-5xl font-extrabold italic leading-none"
-            style={{ color: RANK_COLOR[hud.p2.comboRank], textShadow: '0 4px 12px rgba(0,0,0,0.65)' }}
+            style={{ color: RANK_COLOR[hud.p2.comboRank], textShadow: OUTLINE }}
           >
             {hud.p2.comboRank}
           </div>
           <div
             className="font-display tabular-nums text-xl font-bold leading-none text-[#f4efe6]"
-            style={{ textShadow: '0 2px 6px rgba(0,0,0,0.85)' }}
+            style={{ textShadow: THIN_OUTLINE }}
           >
             {hud.p2.comboCount} Hits
           </div>
@@ -681,14 +685,14 @@ export function GameHud({
         >
           <div
             className="font-display text-6xl font-extrabold italic tracking-wider text-[#fff5df] md:text-7xl"
-            style={{ textShadow: '0 6px 22px rgba(0,0,0,0.72)' }}
+            style={{ textShadow: OUTLINE }}
           >
             {hud.bannerText}
           </div>
           {hud.bannerSub && (
             <div
               className="mt-1 text-sm font-bold tracking-widest text-[#f6c453]"
-              style={{ textShadow: '0 2px 10px rgba(0,0,0,0.85)' }}
+              style={{ textShadow: THIN_OUTLINE }}
             >
               {hud.bannerSub}
             </div>
