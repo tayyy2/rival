@@ -1,0 +1,6 @@
+{
+  "name": "Strikebound",
+  "description": "3D stickman ragdoll martial combat arena with third-person controls, gamepad support, dodge, parry, guard shield, stamina, combos, and ultimates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
