@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { onWater, ripple } from './waterSurface';
-import { createRingMaterial, createRockGeometry, createRockMaterial, vfxTextures } from './vfxShaders';
+import { createImpactMaterial, createRingMaterial, createRockGeometry, createRockMaterial, vfxTextures } from './vfxShaders';
 
 const SPARK = 0;
 const DUST = 1;
@@ -139,6 +139,7 @@ export class CombatEffects {
   private attrs: THREE.InstancedBufferAttribute[];
   private readonly pMat: THREE.ShaderMaterial;
   private rings: ShockRing[] = [];
+  private readonly impacts: { mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>; age: number; life: number }[] = [];
   private readonly chunkMesh: THREE.InstancedMesh;
   private readonly chunks: Chunk[] = [];
   private chunksLive = false;
@@ -222,6 +223,15 @@ export class CombatEffects {
       this.disposables.push(mat);
     }
 
+    for (let i = 0; i < 5; i++) {
+      const mesh = new THREE.Mesh(ringGeo, createImpactMaterial());
+      mesh.visible = false;
+      mesh.renderOrder = 4;
+      this.group.add(mesh);
+      this.impacts.push({ mesh, age: 1, life: 1 });
+      this.disposables.push(mesh.material);
+    }
+
     const chunkGeo = createRockGeometry(3, false);
     const chunkMat = createRockMaterial();
     this.chunkMesh = new THREE.InstancedMesh(chunkGeo, chunkMat, MAX_CHUNKS);
@@ -251,6 +261,7 @@ export class CombatEffects {
       r.mesh.visible = visible;
     }
     this.chunkMesh.visible = visible;
+    if (this.impacts[0].age >= this.impacts[0].life) this.impacts[0].mesh.visible = visible;
   }
 
   /** Dust takes the colour of the stage light, so it also darkens when an ultimate dims the arena. */
@@ -535,6 +546,24 @@ export class CombatEffects {
     }
   }
 
+  /** Star at the point of contact, `size` metres from its middle to its longest ray. */
+  public spawnImpact(x: number, y: number, z: number, colorHex: number, size: number, cut = true): void {
+    let hit = this.impacts[0];
+    for (const i of this.impacts) if (i.life - i.age < hit.life - hit.age) hit = i;
+    hit.age = 0;
+    hit.life = 0.13 + size * 0.07;
+    const u = hit.mesh.material.uniforms;
+    u.uColor.value.setHex(colorHex);
+    u.uSeed.value = Math.random();
+    u.uAge.value = 0;
+    u.uCut.value = cut ? 1 : 0;
+    // Pulled a little towards the camera, out of the body it lands on
+    hit.mesh.position.set(0, 0, 0.35).applyQuaternion(this.viewQuat).add(_s.set(x, y, z));
+    hit.mesh.quaternion.copy(this.viewQuat).multiply(_q.setFromAxisAngle(_s.set(0, 0, 1), (Math.random() - 0.5) * 1.6));
+    hit.mesh.scale.setScalar(size);
+    hit.mesh.visible = true;
+  }
+
   public spawnRing(
     x: number,
     y: number,
@@ -569,6 +598,10 @@ export class CombatEffects {
   public reset(): void {
     for (const p of this.particles) p.active = false;
     for (const c of this.chunks) c.life = 0;
+    for (const i of this.impacts) {
+      i.age = i.life;
+      i.mesh.visible = false;
+    }
     for (const r of this.rings) {
       r.active = false;
       r.mesh.visible = false;
@@ -579,6 +612,12 @@ export class CombatEffects {
   public update(dt: number): void {
     this.updateParticles(dt);
     if (this.chunksLive) this.updateChunks(dt);
+    for (const i of this.impacts) {
+      if (i.age >= i.life) continue;
+      i.age += dt;
+      i.mesh.material.uniforms.uAge.value = Math.min(1, i.age / i.life);
+      i.mesh.visible = i.age < i.life;
+    }
 
     for (let i = 0; i < this.rings.length; i++) {
       const r = this.rings[i];

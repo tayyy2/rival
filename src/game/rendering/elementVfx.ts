@@ -28,14 +28,16 @@ interface Nature {
   rate: number;
   /** Ribbon texture: repeats along and across, flow, number of separate lines. */
   weave: [number, number, number, number];
+  /** Brightness of the hottest parts; past 1.45 they glow. */
+  glow: number;
 }
 
 const NATURES: Record<ElementId, Nature> = {
-  water: { mote: 'drop', look: [0x1787e8, 0x05204f, 0xc9f4ff], gravity: -9, drag: 0.6, tumble: 0, rate: 42, weave: [0.55, 0.16, 1.1, 0] },
-  fire: { mote: 'flame', look: [0xff5a0c, 0x641004, 0xffd848], gravity: 3.4, drag: 2.2, tumble: 0, rate: 74, weave: [0.4, 0.22, 1.5, 0] },
-  lightning: { mote: 'spark', look: [0x7a55ff, 0x3a1fb0, 0xfff27a], gravity: 0, drag: 5, tumble: 0, rate: 36, weave: [0.75, 0.42, 2.4, 0] },
-  wind: { mote: 'leaf', look: [0x2fd08e, 0x0c6a50, 0xecfff2], gravity: -0.5, drag: 0.9, tumble: 1.6, rate: 28, weave: [0.35, 0.3, 1.9, 2] },
-  earth: { mote: 'chip', look: [0xa9763f, 0x2b190d, 0xffc05a], gravity: -12, drag: 0.2, tumble: 1.2, rate: 20, weave: [0.7, 0.5, 0.4, 0] },
+  water: { mote: 'drop', look: [0x1787e8, 0x05204f, 0xc9f4ff], gravity: -9, drag: 0.6, tumble: 0, rate: 42, weave: [0.55, 0.16, 1.1, 0], glow: 1.15 },
+  fire: { mote: 'flame', look: [0xff5a0c, 0x641004, 0xffd848], gravity: 3.4, drag: 2.2, tumble: 0, rate: 74, weave: [0.4, 0.22, 1.5, 0], glow: 2.1 },
+  lightning: { mote: 'spark', look: [0x7a55ff, 0x3a1fb0, 0xfff27a], gravity: 0, drag: 5, tumble: 0, rate: 36, weave: [0.75, 0.42, 2.4, 0], glow: 2.2 },
+  wind: { mote: 'leaf', look: [0x2fd08e, 0x0c6a50, 0xecfff2], gravity: -0.5, drag: 0.9, tumble: 1.6, rate: 28, weave: [0.35, 0.3, 1.9, 2], glow: 1.1 },
+  earth: { mote: 'chip', look: [0xa9763f, 0x2b190d, 0xffc05a], gravity: -12, drag: 0.2, tumble: 1.2, rate: 20, weave: [0.7, 0.5, 0.4, 0], glow: 1.1 },
 };
 
 const ELEMENTS = Object.keys(NATURES) as ElementId[];
@@ -65,6 +67,12 @@ const PAINT = /* glsl */ `
   uniform vec3 uColor;
   uniform vec3 uDark;
   uniform vec3 uHot;
+  uniform float uGlow;
+  /** Step whose border is one pixel wide. */
+  float cut(float edge, float x) {
+    float w = max(fwidth(x), 0.0005) * 0.75;
+    return smoothstep(edge - w, edge + w, x);
+  }
 `;
 
 const MOTE_VERT = /* glsl */ `
@@ -87,7 +95,7 @@ const MOTE_VERT = /* glsl */ `
     vHull = aHull;
     vN = mat3(viewMatrix) * turn * normal;
     vec4 mv = viewMatrix * vec4(iAt.xyz + turn * position * iAt.w, 1.0);
-    mv.xyz += mat3(viewMatrix) * turn * aOut * aHull * min(0.0026 * -mv.z, iAt.w * 0.11);
+    mv.xyz += mat3(viewMatrix) * turn * aOut * aHull * min(0.0017 * -mv.z, iAt.w * 0.07);
     gl_Position = projectionMatrix * mv;
   }
 `;
@@ -99,10 +107,11 @@ const MOTE_FRAG = /* glsl */ `
   varying float vHull;
   void main() {
     float light = dot(normalize(vN), vec3(-0.35, 0.75, 0.56));
-    vec3 c = vTone < 0.0 ? mix(uColor, uDark, -vTone) : mix(uColor, uHot, step(0.5, vTone));
-    c = mix(mix(c, uDark, 0.45), c, step(-0.1, light));
-    c = mix(c, uHot, 0.7 * step(0.86, light));
-    gl_FragColor = vec4(vHull > 0.5 ? uDark * 0.5 : c * 1.1, 1.0);
+    float hot = smoothstep(0.3, 0.75, vTone);
+    vec3 c = vTone < 0.0 ? mix(uColor, uDark, -vTone) : mix(uColor, uHot * uGlow, hot);
+    c = mix(mix(c, uDark, 0.4), c, smoothstep(-0.35, 0.25, light));
+    c = mix(c, uHot, 0.7 * smoothstep(0.74, 0.92, light));
+    gl_FragColor = vec4(vHull > 0.5 ? mix(uDark, uColor, 0.3) : c * 1.1, 1.0);
   }
 `;
 
@@ -115,7 +124,7 @@ const RIBBON_VERT = /* glsl */ `
   }
 `;
 
-/** Painted bands with torn ends: no blending, so they read on any background and cost next to nothing. */
+/** Painted bands with torn ends: no blending, so they read on any background; multisampling smooths their edges. */
 const RIBBON_FRAG = /* glsl */ `
   ${PAINT}
   varying vec4 vRib; // along in metres, across -1..1, gone 0..1, seed
@@ -125,18 +134,23 @@ const RIBBON_FRAG = /* glsl */ `
   void main() {
     float v = abs(vRib.y);
     float n = texture2D(tNoise, vec2(vRib.x * uWeave.x - uTime * uWeave.z, vRib.y * uWeave.y + vRib.w)).r;
+    float fine = texture2D(tNoise, vec2(vRib.x * uWeave.x * 2.7 - uTime * uWeave.z * 1.6, vRib.y * uWeave.y * 2.3 + vRib.w * 3.0)).g;
     float edge = 1.0 - v * v * 0.35;
-    float left = n * edge - mix(0.06, 0.95, vRib.z);
-    if (left < 0.0) discard;
+    float left = (n * 0.86 + fine * 0.14) * edge - mix(0.06, 0.95, vRib.z);
+    float cover = cut(0.0, left);
     if (uWeave.w > 0.0) {
       v = abs(fract((vRib.y * 0.5 + 0.5) * uWeave.w + (n - 0.5) * 0.35) * 2.0 - 1.0);
-      if (v > 0.8) discard;
+      cover *= 1.0 - cut(0.8, v);
       v *= 1.18;
     }
-    float ink = max(step(0.86, v), step(left, 0.035));
-    vec3 c = mix(uColor, uHot, max(step(0.56, n), step(v, 0.3)));
-    c = mix(c, mix(uColor, uDark, 0.5), step(n, 0.4) * step(0.3, v));
-    gl_FragColor = vec4(mix(c * 1.1, uDark * 0.6, ink), 1.0);
+    if (cover < 0.04) discard;
+    float ink = max(cut(0.9, v), 1.0 - cut(0.024, left));
+    // Three washes with soft borders, brightest along the middle
+    vec3 c = mix(mix(uColor, uDark, 0.45), uColor, smoothstep(0.3, 0.48, n + (1.0 - v) * 0.2));
+    float hot = max(smoothstep(0.5, 0.62, n * 0.8 + fine * 0.2), smoothstep(0.5, 0.12, v));
+    c = mix(c, uHot, hot);
+    c *= 1.1 + (uGlow - 1.0) * smoothstep(0.45, 0.0, v) * smoothstep(0.35, 0.6, n);
+    gl_FragColor = vec4(mix(c, mix(uDark, uColor, 0.25), ink * 0.85), cover);
   }
 `;
 
@@ -152,7 +166,7 @@ type Uniforms = Record<string, THREE.IUniform>;
 
 function paint(id: ElementId): Uniforms {
   const [color, dark, hot] = NATURES[id].look;
-  return { uColor: { value: new THREE.Color(color) }, uDark: { value: new THREE.Color(dark) }, uHot: { value: new THREE.Color(hot) } };
+  return { uColor: { value: new THREE.Color(color) }, uDark: { value: new THREE.Color(dark) }, uHot: { value: new THREE.Color(hot) }, uGlow: { value: NATURES[id].glow } };
 }
 
 /** Outline and body of a small shape in one geometry, so that a whole swarm is a single draw. */
@@ -280,14 +294,15 @@ class Ribbons {
     geo.setAttribute('aRib', this.rib);
     geo.setIndex(this.index);
     const uniforms = { ...paint('water'), tNoise: { value: vfxTextures().noise }, uTime: { value: 0 }, uWeave: { value: new THREE.Vector4() } };
-    this.mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({ vertexShader: RIBBON_VERT, fragmentShader: RIBBON_FRAG, uniforms, side: THREE.DoubleSide }));
+    this.mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({ vertexShader: RIBBON_VERT, fragmentShader: RIBBON_FRAG, uniforms, side: THREE.DoubleSide, alphaToCoverage: true }));
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
   }
 
   public begin(id: ElementId, time: number): void {
     const { uniforms: u } = this.mesh.material;
-    const { look, weave } = NATURES[id];
+    const { look, weave, glow } = NATURES[id];
+    u.uGlow.value = glow;
     u.uColor.value.setHex(look[0]);
     u.uDark.value.setHex(look[1]);
     u.uHot.value.setHex(look[2]);

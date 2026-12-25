@@ -222,7 +222,7 @@ export class UltimateVfxSystem {
 
   private createProp(body: InkBody): Prop {
     const paint = this.keep(createInkMaterial(body, 0));
-    const ink = this.keep(createInkMaterial(body, body === 'clone' ? 0.0018 : 0.0034, paint.uniforms));
+    const ink = this.keep(createInkMaterial(body, body === 'clone' ? 0.0014 : 0.0019, paint.uniforms));
     const make = (mat: THREE.Material) => {
       const m = body === 'clone' ? new THREE.SkinnedMesh(this.shapes.burst, mat) : new THREE.Mesh(this.shapes.burst, mat);
       m.visible = false;

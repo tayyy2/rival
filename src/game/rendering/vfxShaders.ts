@@ -325,6 +325,87 @@ export function createStreakMaterial(): THREE.ShaderMaterial {
   });
 }
 
+const SLASH_VERT = /* glsl */ `
+  attribute vec2 aSlash; // age 0..1, across 0 (towards the hilt)..1 (tip)
+  varying vec2 vSlash;
+  varying float vDepth;
+  void main() {
+    vSlash = aSlash;
+    vec4 mv = viewMatrix * vec4(position, 1.0);
+    vDepth = -mv.z;
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
+/** The way of a blade: white at the tip and at the blade itself, torn into thin lines behind it. */
+const SLASH_FRAG = /* glsl */ `
+  varying vec2 vSlash;
+  varying float vDepth;
+  uniform sampler2D tNoise;
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  uniform float uSeed;
+  void main() {
+    // Multisampling can read a little past the mesh
+    float age = clamp(vSlash.x, 0.0, 1.0);
+    float live = 1.0 - age;
+    float v = clamp(vSlash.y, 0.0, 1.0);
+    float lines = texture2D(tNoise, vec2(age * 0.35 + uSeed, v * 1.9 + uSeed * 3.0)).r;
+    float body = smoothstep(age * 0.75, age * 0.75 + 0.3, lines * (0.35 + 0.65 * v)) * live;
+    float rimAt = 1.0 - v;
+    float rim = exp(-rimAt * rimAt * 260.0 / (0.25 + live)) * live * sqrt(live);
+    float side = smoothstep(0.0, 0.35, v) * smoothstep(0.0, 0.02, rimAt);
+    float a = clamp(body * 0.85 * side + rim * 0.95, 0.0, 1.0) * uOpacity * smoothstep(0.4, 1.6, vDepth);
+    vec3 c = mix(uColor, vec3(1.0), clamp(rim * 0.85 + body * live * v * 0.2, 0.0, 0.92));
+    gl_FragColor = vec4(c * a * (1.0 + 0.7 * rim), a * 0.75);
+  }
+`;
+
+export function createSlashMaterial(): THREE.ShaderMaterial {
+  return hdrMaterial(SLASH_VERT, SLASH_FRAG, {
+    tNoise: { value: vfxTextures().noise },
+    uColor: { value: new THREE.Color(1, 1, 1) },
+    uOpacity: { value: 0 },
+    uSeed: { value: 0 },
+  });
+}
+
+/** Painted star where a blow lands, with the cut running through it. Small, and gone in a sixth of a second. */
+const IMPACT_FRAG = /* glsl */ `
+  varying vec2 vUv;
+  uniform vec3 uColor;
+  uniform float uAge;
+  uniform float uSeed;
+  uniform float uCut;
+  void main() {
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    float turn = atan(p.y, p.x) / 6.2831853 + 0.5;
+    float ray = turn * 13.0 + uSeed * 7.0;
+    float far = fract(sin((mod(floor(ray), 13.0) + 1.0) * (12.9 + uSeed * 9.0)) * 4375.5);
+    float spike = pow(1.0 - abs(fract(ray) * 2.0 - 1.0), 1.6);
+    float grow = 1.0 - pow(1.0 - uAge, 4.0);
+    float reach = (0.16 + (0.22 + 0.6 * far) * spike) * (0.45 + 0.55 * grow);
+    float px = fwidth(r) * 1.2;
+    float star = smoothstep(-px, px, reach - r) * smoothstep(-px, px, r - reach * 1.05 * smoothstep(0.25, 1.0, uAge));
+    float core = smoothstep(-px, px, reach * 0.62 - r);
+    float width = 0.05 * (1.0 - p.x * p.x) * (1.0 - uAge) * uCut;
+    float cut = smoothstep(-px, px, width - abs(p.y)) * step(0.001, width);
+    float a = max(star, cut) * smoothstep(1.0, 0.7, uAge);
+    vec3 c = mix(uColor, vec3(1.0, 0.98, 0.92), max(core, cut));
+    gl_FragColor = vec4(c * a * 1.25, a * 0.9);
+  }
+`;
+
+export function createImpactMaterial(): THREE.ShaderMaterial {
+  return hdrMaterial(FLAT_VERT, IMPACT_FRAG, {
+    uColor: { value: new THREE.Color(1, 1, 1) },
+    uAge: { value: 0 },
+    uSeed: { value: 0 },
+    uCut: { value: 1 },
+  });
+}
+
 const FLAT_VERT = /* glsl */ `
   varying vec2 vUv;
   void main() {
@@ -489,7 +570,7 @@ const INK_VERT = /* glsl */ `
   }
 `;
 
-/** Flat painted colours with a hard shadow edge, as on an animation cel. */
+/** Painted washes that run into each other, with light through the thin edges. */
 const INK_FRAG = /* glsl */ `
   varying vec3 vN;
   varying vec3 vObj;
@@ -512,18 +593,20 @@ const INK_FRAG = /* glsl */ `
     }
     if (uOutline > 0.0) {
       // Seen through burnt holes this is the inside, which should not turn black
-      gl_FragColor = vec4(mix(uDark * 0.3, uColor * 0.6, smoothstep(0.0, 0.3, uGone)), 1.0);
+      gl_FragColor = vec4(mix(mix(uDark, uColor, 0.18), uColor * 0.6, smoothstep(0.0, 0.3, uGone)), 1.0);
       return;
     }
     vec3 n = normalize(vN);
     float light = dot(n, vec3(-0.35, 0.75, 0.56));
-    // Paint comes in flat steps
-    float step3 = vTone * 3.0;
-    float tone = (floor(step3) + smoothstep(0.44, 0.56, fract(step3))) / 3.0;
+    float wash = texture2D(tNoise, vObj.xy * 0.43 + vObj.zx * 0.29).r - 0.5;
+    float edge = 1.0 - abs(n.z);
+    // Broad steps with soft borders, broken up by the grain of the wash
+    float step3 = vTone * 3.0 + wash * 0.9 * step(0.0, vTone);
+    float tone = clamp((floor(step3) + smoothstep(0.12, 0.88, fract(step3))) / 3.0, -1.0, 1.0);
     vec3 base = tone < 0.0 ? mix(uColor, uDark, -tone) : mix(uColor, uHot, tone);
-    vec3 c = mix(mix(base, uDark, 0.5), base, smoothstep(0.0, 0.05, light));
-    c = mix(c, mix(base, uHot, 0.6), 0.6 * smoothstep(0.87, 0.9, light) + 0.5 * smoothstep(0.7, 0.75, 1.0 - abs(n.z)));
-    c = mix(c, uHot * uGlow, max(smoothstep(0.8, 0.9, tone), smoothstep(0.06, 0.04, burn)));
+    vec3 c = mix(mix(base, uDark, 0.45), base, smoothstep(-0.3, 0.3, light + wash * 0.4));
+    c = mix(c, mix(base, uHot, 0.7), 0.6 * smoothstep(0.74, 0.95, light) + 0.55 * smoothstep(0.5, 0.95, edge));
+    c = mix(c, uHot * uGlow, max(smoothstep(0.72, 1.0, tone + wash * 0.2), smoothstep(0.09, 0.03, burn)));
     gl_FragColor = vec4(c, 1.0);
   }
 `;

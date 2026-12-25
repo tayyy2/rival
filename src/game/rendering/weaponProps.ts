@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FighterClass } from '../types';
+import { lightFighter } from './fighterLight';
 import { loadModel } from './humanRig';
 
 interface PropSpec {
@@ -90,7 +91,10 @@ export async function loadWeaponProp(cls: FighterClass, scale: number): Promise<
   model.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh || (mesh.material as THREE.Material).name.endsWith('_glow')) return;
-    material = material ?? (mesh.material as THREE.MeshStandardMaterial).clone();
+    if (!material) {
+      material = (mesh.material as THREE.MeshStandardMaterial).clone();
+      lightFighter(material, 'metal');
+    }
     mesh.material = material;
   });
   const turned = new THREE.Group();

@@ -24,6 +24,7 @@
 - เมนูเลือกตัวเป็นรูปหน้า (`src/components/ClassCard.tsx` รูปอยู่ใน `public/assets/portraits/`)
 - เสียงประจำตัว 20 ตัว: ฟันเบา ฟันหนัก โดนตี ป้องกัน ไม้ตาย และเสียงธาตุ ตั้งค่าที่ `src/game/audio/fighterSounds.ts` คลิปรวมอยู่ใน `public/assets/audio/fight.wav` เสียงฟันจะดังสุดตรงจังหวะที่อาวุธถึงตัว
 - เอฟเฟกต์ไฟและสายฟ้าเบาลงตอนยืน และแรงเต็มที่ตอนโจมตี (ค่า `power` ใน `elementVfx.ts`)
+- แสงบนตัวละคร (แสงขอบ เนื้อผ้า ผิว) อยู่ใน `src/game/rendering/fighterLight.ts` รอยฟันอยู่ใน `swingTrail.ts` ประกายตอนโดนตีคือ `spawnImpact` ใน `effects.ts`
 - โหมด 2 คน สู้คอมพิวเตอร์ และฝึกซ้อม เล่นด้วยจอยได้
 
 ## ผลวัดล่าสุด

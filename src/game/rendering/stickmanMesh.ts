@@ -11,7 +11,7 @@ import { WeaponProp, loadShieldProp, loadWeaponProp } from './weaponProps';
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 /** Share of the blade, from the hilt, that leaves no streak. */
-const TRAIL_FROM = 0.55;
+const TRAIL_FROM = 0.42;
 const _mid = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
@@ -1659,11 +1659,11 @@ export class StickmanVisualRig {
     this.human?.setHitFlash(amount, colorHex);
   }
 
-  public setTrail(active: boolean, colorHex: number): void {
+  public setTrail(active: boolean, colorHex: number, strength = 1): void {
     const { strike } = this;
     const limb = this.pair === 'fists' || strike === 'footL' || strike === 'footR';
-    this.trails[0].fade(active && (limb || strike !== 'left'), colorHex, limb ? 0.6 : 1);
-    this.trails[1].fade(active && !limb && (strike === 'left' || strike === 'both'), colorHex);
+    this.trails[0].fade(active && (limb || strike !== 'left'), colorHex, strength * (limb ? 0.75 : 1));
+    this.trails[1].fade(active && !limb && (strike === 'left' || strike === 'both'), colorHex, strength);
   }
 
   public resetTrailAt(x: number, y: number, z: number): void {

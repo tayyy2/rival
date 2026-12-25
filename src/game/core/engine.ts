@@ -37,7 +37,7 @@ import { CombatAudio } from '../audio/combatAudio';
 import { CombatEffects } from '../rendering/effects';
 import { UltimateVfxSystem } from '../rendering/ultimateVfx';
 import { onWater, Wading } from '../rendering/waterSurface';
-import { ElementVfx } from '../rendering/elementVfx';
+import { ELEMENT_OF, ElementVfx } from '../rendering/elementVfx';
 import { showBlink } from '../rendering/blinkShow';
 import { BLINKS, blinkTravel } from '../animation/blinks';
 import { CinematicDirector, FINISHER_CAPTIONS, SlowMotionSmoother } from '../rendering/finisher';
@@ -897,6 +897,7 @@ export class StrikeboundEngine {
       this.input.rumble(def.binding, 0.75, 1.0, 220);
       this.input.rumble(att.binding, 0.65, 0.9, 200);
       this.effects.spawnBurst(mx, my, mz, 28, 0xffd166, 12.2, -14, 0.45, 1.35);
+      this.effects.spawnImpact(mx, my, mz, 0xffb52e, 0.85);
       this.elements.perfectParry(def.id, mx, my, mz, nx, nz);
       this.effects.spawnRing(mx, my, mz, 0xffd166, 0.25, 3.8, 0.4, true);
       this.effects.spawnRing(def.x, 0.14, def.z, def.id === 0 ? 0x2de1c2 : 0xf05d4f, 0.4, 3.6, 0.4);
@@ -916,6 +917,7 @@ export class StrikeboundEngine {
       this.shakeMag = Math.max(this.shakeMag, 0.22);
       this.input.rumble(def.binding, 0.35, 0.6, 110);
       this.effects.spawnBurst(mx, my, mz, 12, 0x93c5fd, 7.0, -14, 0.26, 0.92);
+      this.effects.spawnImpact(mx, my, mz, 0x6fb2ff, 0.42, false);
       this.elements.block(def.id, mx, my, mz, nx, nz);
 
       if (outcome.guardBroken) {
@@ -1009,6 +1011,7 @@ export class StrikeboundEngine {
       0.38,
       atk.isHeavy ? 1.3 : 0.95
     );
+    this.effects.spawnImpact(mx, my, mz, atk.isHeavy ? 0xff8a1e : sparkCol, atk.isHeavy ? 0.75 : 0.45);
     if (atk.isHeavy || atk.id === 'light3' || isFinalUlt || tag === 'PUNISH') {
       this.effects.spawnRing(def.x, 0.14, def.z, atk.trailColor, 0.35, 3.2, 0.35);
     }
@@ -1533,7 +1536,8 @@ export class StrikeboundEngine {
         f.attack.multiHit !== undefined
           ? f.attackTime > f.attack.windup && f.attackTime < f.attack.activeEnd
           : f.attackTime > f.attack.windup * 0.92 && f.attackTime < f.attack.activeEnd + 0.05;
-      f.rig.setTrail(swinging && f.attack.id !== 'ultimate', f.attack.trailColor);
+      // An element leaves its own trail
+      f.rig.setTrail(swinging && f.attack.id !== 'ultimate', f.attack.trailColor, ELEMENT_OF[f.fighterClass] ? 0.3 : 1);
 
       let lunge = 0;
       if (f.attack.id === 'ultimate') {

@@ -5,6 +5,7 @@ import { FighterClass } from '../types';
 import type { Pair } from '../animation/poseTrack';
 import { ActiveRagdoll, BONE } from '../physics/ragdoll';
 import { ClothChains } from './cloth';
+import { lightFighter } from './fighterLight';
 import { createOutfitMaterial, loadOutfit } from './outfits';
 
 const ASSET_ROOT = `${import.meta.env?.BASE_URL ?? '/'}assets/`;
@@ -222,12 +223,14 @@ export class HumanRig {
       const src = mesh.material as THREE.MeshStandardMaterial;
       let mat = seen.get(src);
       if (!mat) {
-        mat = createOutfitMaterial(cls, src.name, slot) ?? src.clone();
+        const garment = createOutfitMaterial(cls, src.name, slot);
+        mat = garment ?? src.clone();
         for (const t of [mat.map, mat.normalMap, mat.roughnessMap]) if (t) t.anisotropy = 8;
         if (/opacity/i.test(src.name)) {
           mat.alphaToCoverage = true; // Multisampled hair and lash edges
           mat.alphaTest = 0.25;
         }
+        lightFighter(mat, mat.alphaTest > 0 ? 'hair' : !garment ? 'skin' : garment.metalness > 0.5 ? 'metal' : 'cloth');
         seen.set(src, mat);
         this.materials.push(mat);
       }
