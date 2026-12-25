@@ -74,7 +74,7 @@ export class CombatAudio {
     return true;
   }
 
-  /** The fighter's own weapon, element and voice; the weapon is at its loudest `peakIn` seconds from now. */
+  /** The fighter's own weapon and voice; the weapon is at its loudest `peakIn` seconds from now. */
   public playSwing(slot: 0 | 1, cls: FighterClass, heavy: boolean, peakIn = 0, pitch = 1): void {
     if (!this.ready() || !this.ctx) return;
     if (!this.bank) {
@@ -83,7 +83,6 @@ export class CombatAudio {
     }
     const s = FIGHTER_SOUNDS[cls];
     for (const [group, rate = 1, gain = 1] of heavy ? s.heavy : s.light) this.clip(group, rate * pitch, gain * (heavy ? 1.15 : 0.9), peakIn);
-    if (s.element) this.clip(heavy ? `${s.element}Big` : s.element, 1, heavy ? 1.2 : 0.85, peakIn);
     const now = this.ctx.currentTime;
     if (heavy ? now - this.lastShout[slot] > 0.5 : now - this.lastShout[slot] > SHOUT_GAP && Math.random() < 0.45) {
       this.lastShout[slot] = now;
@@ -95,18 +94,16 @@ export class CombatAudio {
   public playStrike(cls: FighterClass, heavy: boolean): void {
     const s = FIGHTER_SOUNDS[cls];
     for (const [group, rate = 1, gain = 1] of s.hit) this.clip(group, rate * (heavy ? 0.9 : 1.05), gain * (heavy ? 1.3 : 0.95));
-    if (s.element) this.clip(s.element === 'wind' ? 'wind' : `${s.element}Hit`, heavy ? 0.95 : 1.12, heavy ? 1.5 : 0.95);
   }
 
-  /** The shout that opens an ultimate, and the element answering. */
+  /** The shout that opens an ultimate. */
   public playUltimateCry(slot: 0 | 1, cls: FighterClass): void {
     if (!this.ctx) return;
+    if (cls === 'blaze') this.clip('fireUlt', 1, 1);
     const s = FIGHTER_SOUNDS[cls];
     this.lastShout[slot] = this.ctx.currentTime;
-    if (cls === 'fujin') this.clip('windCall', 1, 1.1);
-    else if (s.voice === 'f1' || s.voice === 'f2' || s.voice === 'f3') this.clip(`${s.voice}Big`, s.pitch * 0.92, 1.2);
+    if (s.voice === 'f1' || s.voice === 'f2' || s.voice === 'f3') this.clip(`${s.voice}Big`, s.pitch * 0.92, 1.2);
     else this.clip(`${s.voice}Ult`, s.pitch, 1.1);
-    if (s.element) this.clip(`${s.element}Ult`, 1, 1.3);
   }
 
   public setMuted(mute: boolean): void {
@@ -173,16 +170,16 @@ export class CombatAudio {
     osc.type = 'triangle';
     const baseFreq = heavy ? 128 : 185;
     osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(heavy ? 36 : 58, now + (heavy ? 0.22 : 0.11));
+    osc.frequency.exponentialRampToValueAtTime(heavy ? 34 : 54, now + (heavy ? 0.28 : 0.13));
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(heavy ? 0.65 : 0.42, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.24 : 0.12));
+    gain.gain.setValueAtTime(heavy ? 0.85 : 0.5, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.34 : 0.15));
 
     osc.connect(gain).connect(this.masterGain);
     this.autoDisconnect(osc, [gain]);
     osc.start(now);
-    osc.stop(now + (heavy ? 0.26 : 0.14));
+    osc.stop(now + (heavy ? 0.36 : 0.17));
 
     // Crisp transient slap
     if (this.noiseBuffer) {
@@ -246,10 +243,9 @@ export class CombatAudio {
   public playBlock(cls?: FighterClass): void {
     if (!this.ready() || !this.ctx || !this.masterGain) return;
     if (cls) {
-      const { guard, element } = FIGHTER_SOUNDS[cls];
+      const { guard } = FIGHTER_SOUNDS[cls];
       if (this.clip(guard[0], guard[1], 1.1)) {
         this.clip('thump', 0.9, 0.5);
-        if (element) this.clip(element, 1.1, 0.7);
         return;
       }
     }
@@ -296,9 +292,7 @@ export class CombatAudio {
   }
 
   /** Airy double swish of a blink step. */
-  public playBlink(cls: FighterClass): void {
-    const { element } = FIGHTER_SOUNDS[cls];
-    if (element) this.clip(element, 0.9, 1.1);
+  public playBlink(): void {
     this.playWhoosh(false, 1.75);
     this.playDodge();
   }

@@ -9,6 +9,8 @@ interface Manner {
   /** Weight shifting from foot to foot, metres, and hopping on the balls of the feet. */
   sway: number;
   bounce?: number;
+  /** Slipping from side to side behind a raised guard, metres. */
+  weave?: number;
   /** Wandering of the weapon's point. */
   drift: number;
   /** A small habit repeated every so many seconds: what it adds to the ready pose. */
@@ -64,6 +66,28 @@ export const MANNERS: Record<FighterClass, Manner> = {
   fujin: { pace: 0.36, breath: 0.012, sway: 0.034, drift: 0.05, habit: { every: 4.5, lasts: 1.8, r: [0.03, 0.05, 0], l: [-0.03, 0.05, 0], tw: 8, y: 0.02 }, cadence: 1.18, lift: 0.6, bob: 0.35, roll: 0.5, lean: -0.02 },
   // Moves when the ground does
   gaia: { pace: 0.2, breath: 0.01, sway: 0.01, drift: 0.01, habit: { every: 7.5, lasts: 1.8, r: [0, 0.04, 0], d: [0, 0.1, 0], tw: 4, y: 0.01 }, cadence: 0.84, lift: 0.95, bob: 1.5, roll: 1.4, lean: 0.01 },
+  // The wrists never stop turning
+  krabi: { pace: 0.4, breath: 0.008, sway: 0.036, drift: 0.07, habit: { every: 3.4, lasts: 1.6, r: [0.04, 0.07, 0], d: [0.3, 0.1, -0.15], l: [-0.04, -0.03, 0.05], tw: 10, y: -0.03 }, cadence: 1.12, lift: 1.05, bob: 0.6, roll: 0.9, lean: 0.01 },
+  // One foot, then the other, in time with a drum
+  nakmuay: { pace: 0.44, breath: 0.009, sway: 0.024, bounce: 0.02, drift: 0, habit: { every: 2.3, lasts: 0.7, l: [0.01, 0.02, 0.07], tw: 6, ln: -0.02, y: 0.02 }, cadence: 1.06, lift: 1.15, bob: 1, roll: 0.8, lean: 0 },
+  // A hair's breadth back and forth, the point always on the same button
+  fencer: { pace: 0.32, breath: 0.006, sway: 0.012, bounce: 0.008, drift: 0.012, habit: { every: 4, lasts: 0.8, r: [0, 0.01, 0.05], d: [0.05, 0.05, 0], y: -0.025 }, cadence: 1.14, lift: 0.85, bob: 0.5, roll: 0.4, lean: -0.02 },
+  // Rolls with a deck that is not there
+  corsair: { pace: 0.28, breath: 0.01, sway: 0.044, drift: 0.05, habit: { every: 5, lasts: 1.8, r: [0.03, 0.03, 0], d: [0.25, -0.15, 0.1], tw: 8, sd: 0.05, ln: -0.02 }, cadence: 0.98, lift: 1, bob: 1.1, roll: 1.6, lean: 0 },
+  // Creeps, breathes, knocks the pommel on the rim
+  gladiator: { pace: 0.46, breath: 0.013, sway: 0.014, drift: 0.015, habit: { every: 5, lasts: 0.6, r: [-0.14, 0.12, 0.16], l: [0.03, 0, -0.03], tw: -6, y: -0.01 }, cadence: 0.98, lift: 0.9, bob: 1, roll: 1, lean: 0.03 },
+  // Sinks and lifts like something about to spring
+  jaguar: { pace: 0.36, breath: 0.01, sway: 0.034, drift: 0.03, habit: { every: 4.6, lasts: 1.6, r: [-0.03, -0.05, 0.02], d: [0.18, 0.08, 0], tw: 9, ln: 0.05, y: -0.04 }, cadence: 1.04, lift: 0.8, bob: 0.5, roll: 1.2, lean: 0.06 },
+  // Dances on the balls of his feet, the blade hunting for a gap
+  impi: { pace: 0.46, breath: 0.01, sway: 0.024, bounce: 0.022, drift: 0.04, habit: { every: 3.4, lasts: 0.6, r: [0, 0.03, 0.12], d: [0, 0.1, 0], tw: -9, y: 0.02 }, cadence: 1.12, lift: 1.35, bob: 1.2, roll: 0.9, lean: 0.03 },
+  // Lets the mace drop into his shoulder and take its weight again
+  crusader: { pace: 0.28, breath: 0.012, sway: 0.014, drift: 0.015, habit: { every: 6, lasts: 1.2, r: [0.02, -0.05, 0], d: [0, -0.1, -0.12], tw: 6, y: -0.012 }, cadence: 0.88, lift: 0.95, bob: 1.4, roll: 1.5, lean: 0.01 },
+  // Breathes from the belly, sinking into the back leg
+  ryukyu: { pace: 0.28, breath: 0.014, sway: 0.008, drift: 0.01, habit: { every: 5.5, lasts: 1.8, l: [0.03, -0.04, 0.05], r: [0, 0, -0.03], tw: 5, y: -0.026 }, cadence: 1.14, lift: 0.7, bob: 0.35, roll: 0.45, lean: -0.01 },
+  // Rocks over the long stance, the front point measuring
+  rajput: { pace: 0.42, breath: 0.009, sway: 0.03, drift: 0.02, habit: { every: 3.8, lasts: 0.8, l: [0, 0.03, 0.08], r: [0, -0.02, -0.03], tw: 8, ln: 0.03, y: -0.02 }, cadence: 1.08, lift: 1.05, bob: 0.8, roll: 1, lean: 0.03 },
+  // Up on his toes, head always moving; now and then a jab at nobody
+  blaze: { pace: 0.5, breath: 0.008, sway: 0.04, bounce: 0.021, weave: 0.075, drift: 0, habit: { every: 3.1, lasts: 0.34, l: [0.09, 0.01, 0.3], tw: 24, ln: 0.03, sd: 0.02 }, cadence: 1.2, lift: 0.9, bob: 0.8, roll: 1.1, lean: 0.01 },
 };
 
 const add = (p: Pose, o: number, v: V3 | undefined, k: number) => {
@@ -77,6 +101,15 @@ export function breathe(p: Pose, m: Manner, time: number, share = 1): void {
   p[CH.LN] -= u * m.breath * 0.7 * share;
   p[CH.R + 1] += u * m.breath * share;
   p[CH.L + 1] += u * m.breath * share;
+}
+
+/** Head and shoulders draw a lying eight behind the guard, lowest as they pass the middle. */
+export function weave(p: Pose, m: Manner, time: number): void {
+  if (!m.weave) return;
+  const u = time * 4.2;
+  p[CH.SD] += Math.sin(u) * m.weave;
+  p[CH.TW] += Math.sin(u) * 12;
+  p[CH.Y] -= Math.cos(u) ** 2 * m.weave * 0.7;
 }
 
 /** Everything a waiting fighter does without thinking. `settled` = seconds since he came to rest. */

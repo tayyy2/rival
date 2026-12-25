@@ -4,8 +4,7 @@ import { createImpactMaterial, createRingMaterial, createRockGeometry, createRoc
 
 const SPARK = 0;
 const DUST = 1;
-const PETAL = 2;
-type Kind = typeof SPARK | typeof DUST | typeof PETAL;
+type Kind = typeof SPARK | typeof DUST;
 
 interface Particle {
   active: boolean;
@@ -59,7 +58,7 @@ const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _s = new THREE.Vector3();
 
-/** Velocity-stretched sparks, sunlit dust and tumbling petals, drawn as camera-facing quads in one call. */
+/** Velocity-stretched sparks and sunlit dust, drawn as camera-facing quads in one call. */
 const PARTICLE_VERT = /* glsl */ `
   attribute vec3 iPos;
   attribute vec3 iVel;
@@ -77,13 +76,11 @@ const PARTICLE_VERT = /* glsl */ `
     float speed = length(dir);
     dir = speed > 0.001 ? dir / speed : vec2(0.0, 1.0);
     float len = iShape.x * (1.0 + iShape.y * speed);
-    float wide = 1.0;
     if (iLook.y > 0.5) {
       dir = vec2(cos(iLook.z), sin(iLook.z));
       len = iShape.x;
-      if (iLook.y > 1.5) wide = 0.62 * abs(cos(iLook.z * 1.7));
     }
-    c.xy += dir * position.y * len + vec2(-dir.y, dir.x) * position.x * iShape.x * wide;
+    c.xy += dir * position.y * len + vec2(-dir.y, dir.x) * position.x * iShape.x;
     vQuad = position.xy;
     vColor = vec4(iColor, iShape.z);
     vLook = iLook;
@@ -107,11 +104,6 @@ const PARTICLE_FRAG = /* glsl */ `
     if (vLook.y < 0.5) {
       float a = vColor.a * d * d;
       gl_FragColor = vec4(vColor.rgb * a * (1.0 + vLook.x * 3.0), a * (1.0 - vLook.x));
-      return;
-    }
-    if (vLook.y > 1.5) {
-      float a = smoothstep(0.0, 0.25, d - abs(vQuad.x) * 0.25) * vColor.a;
-      gl_FragColor = vec4(vColor.rgb * (uSky + uSun * (0.45 + 0.4 * abs(uSunView.z))) * a, a);
       return;
     }
     vec2 uv = vQuad * 0.21 + vLook.z * 0.37;
@@ -232,7 +224,7 @@ export class CombatEffects {
       this.disposables.push(mesh.material);
     }
 
-    const chunkGeo = createRockGeometry(3, false);
+    const chunkGeo = createRockGeometry(3);
     const chunkMat = createRockMaterial();
     this.chunkMesh = new THREE.InstancedMesh(chunkGeo, chunkMat, MAX_CHUNKS);
     this.chunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -417,105 +409,13 @@ export class CombatEffects {
       if (!p) return;
       p.drag = 2.8;
       p.gravity = -0.5;
-      p.alpha = 0.5;
-    }
-  }
-
-  /** Slow smoke or mist; glow 0..1 lets energy light it from within. */
-  public spawnSmoke(
-    x: number, y: number, z: number,
-    count: number, colorHex: number, spread: number, rise: number, size = 2.4, life = 1, glow = 0
-  ): void {
-    for (let i = 0; i < count * this.density; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(Math.random()) * spread * 0.4;
-      const p = this.puff(
-        x + Math.cos(a) * r, y + (Math.random() - 0.3) * 0.4, z + Math.sin(a) * r,
-        Math.cos(a) * spread, rise * (0.5 + Math.random()), Math.sin(a) * spread,
-        size * (0.7 + Math.random() * 0.6), life * (0.6 + Math.random() * 0.7)
-      );
-      if (!p) return;
-      p.gravity = 0.4;
-      p.drag = 2.2;
-      p.color.setHex(colorHex);
-      p.glow = glow;
-      p.alpha = 0.36;
-    }
-  }
-
-  /** Points of light drawn in towards a spot over `time` seconds. */
-  public spawnGather(x: number, y: number, z: number, count: number, colorHex: number, radius: number, time: number): void {
-    for (let i = 0; i < count * this.density; i++) {
-      const p = this.take(SPARK);
-      if (!p) return;
-      const a = Math.random() * Math.PI * 2;
-      const r = radius * (0.5 + Math.random() * 0.5);
-      const life = time * (0.6 + Math.random() * 0.4);
-      const ox = Math.cos(a) * r;
-      const oy = Math.max((Math.random() - 0.35) * r, 0.1 - y);
-      const oz = Math.sin(a) * r;
-      p.x = x + ox;
-      p.y = y + oy;
-      p.z = z + oz;
-      p.vx = -ox / life - oz * 1.2;
-      p.vy = -oy / life;
-      p.vz = -oz / life + ox * 1.2;
-      p.maxLife = p.life = life * 0.92;
-      p.scale = 0.55 + Math.random() * 0.8;
-      p.gravity = 0;
-      p.stretch = 0.35;
-      p.color.setHex(colorHex);
-      p.glow = 0.8;
-    }
-  }
-
-  /** Lazy glowing cinders or light motes that hang in the air after a strike. */
-  public spawnEmbers(x: number, y: number, z: number, count: number, colorHex: number, spread: number, life = 1.4): void {
-    for (let i = 0; i < count * this.density; i++) {
-      const p = this.take(SPARK);
-      if (!p) return;
-      const a = Math.random() * Math.PI * 2;
-      const sp = spread * (0.2 + Math.random());
-      p.x = x + Math.cos(a) * 0.3;
-      p.y = y + Math.random() * 0.4;
-      p.z = z + Math.sin(a) * 0.3;
-      p.vx = Math.cos(a) * sp;
-      p.vy = 0.8 + Math.random() * spread * 1.1;
-      p.vz = Math.sin(a) * sp;
-      p.maxLife = p.life = life * (0.5 + Math.random() * 0.8);
-      p.scale = 0.5 + Math.random() * 0.7;
-      p.gravity = -0.9;
-      p.drag = 2.4;
-      p.stretch = 0.2;
-      p.color.setHex(colorHex);
-      p.glow = 0.9;
-    }
-  }
-
-  /** Blossom or leaves torn loose and left tumbling. */
-  public spawnPetals(x: number, y: number, z: number, count: number, colorHex: number, spread: number, life = 2): void {
-    for (let i = 0; i < count * this.density; i++) {
-      const p = this.take(PETAL);
-      if (!p) return;
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.random();
-      const sp = spread * (0.35 + Math.random());
-      p.x = x + Math.cos(a) * r * 0.9;
-      p.y = Math.max(0.1, y + (Math.random() - 0.5) * 1.4);
-      p.z = z + Math.sin(a) * r * 0.9;
-      p.vx = Math.cos(a) * sp;
-      p.vy = (Math.random() - 0.1) * spread * 0.9;
-      p.vz = Math.sin(a) * sp;
-      p.maxLife = p.life = life * (0.6 + Math.random() * 0.6);
-      p.scale = 0.7 + Math.random() * 0.6;
-      p.gravity = -1.1;
-      p.drag = 2.6;
-      p.color.setHex(colorHex).multiplyScalar(0.8 + Math.random() * 0.35);
+      p.alpha = 0.3;
     }
   }
 
   /** Paving stone broken loose by a slam, thrown mostly along (dirX, dirZ). */
   public spawnDebris(x: number, z: number, count: number, speed: number, size = 0.09, dirX = 0, dirZ = 0): void {
+    if (onWater()) return this.spawnSplash(x, z, count, speed * 0.6);
     let left = Math.ceil(count * this.density);
     for (const c of this.chunks) {
       if (left <= 0) return;
@@ -531,18 +431,6 @@ export class CombatEffects {
       c.size = size * (0.35 + Math.random() ** 2 * 1.5);
       c.life = 1.5 + Math.random() * 0.8;
       this.chunksLive = true;
-    }
-  }
-
-  /** A smear of the body left behind by a blink. */
-  public spawnAfterimage(nodes: THREE.Vector3[], dirX: number, dirZ: number, colorHex: number): void {
-    for (let n = 0; n < nodes.length * 2; n++) {
-      const at = nodes[n >> 1];
-      const speed = n % 2 === 0 ? 1.5 : 6.5;
-      const p = this.puff(at.x, at.y, at.z, dirX * speed, 0, dirZ * speed, 1.1, 0.26 + Math.random() * 0.1);
-      if (!p) return;
-      p.gravity = 0;
-      p.color.setHex(colorHex).lerp(DUST_COLOR, 0.55);
     }
   }
 
@@ -653,7 +541,7 @@ export class CombatEffects {
         const keep = Math.exp(-p.drag * dt);
         p.vx *= keep;
         p.vz *= keep;
-        if (p.kind !== SPARK) p.vy *= keep;
+        if (p.kind === DUST) p.vy *= keep;
       }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
@@ -671,15 +559,10 @@ export class CombatEffects {
       iColor.setXYZ(live, p.color.r, p.color.g, p.color.b);
       if (p.kind === SPARK) {
         iShape.setXYZ(live, 0.017 * p.scale * (0.4 + ratio * 0.6), p.stretch, Math.min(1, ratio * 2));
-      } else if (p.kind === DUST) {
+      } else {
         p.seed += dt * 0.35;
         const age = 1 - ratio;
         iShape.setXYZ(live, p.scale * (0.2 + (1 - ratio * ratio) * 0.34), 0, p.alpha * ratio * Math.min(1, age * 9 + 0.25));
-      } else {
-        p.seed += dt * (2.5 + p.scale * 3);
-        p.vx += Math.sin(p.seed * 1.3) * dt * 2.2;
-        p.vz += Math.cos(p.seed * 0.9) * dt * 2.2;
-        iShape.setXYZ(live, 0.045 * p.scale, 0, Math.min(1, ratio * 4));
       }
       iLook.setXYZ(live, p.glow, p.kind, p.seed);
       live++;

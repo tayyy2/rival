@@ -90,6 +90,5 @@ export interface NetMatchPacket {
   phase: GamePhase;
   stage: StageId;
   roundNumber: number;
-  roundTimer: number;
   fighters: [NetFighterSnapshot, NetFighterSnapshot];
 }

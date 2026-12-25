@@ -106,7 +106,7 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     mask: ['lacquer', 0x6e0c10, 0x24090b, 1.1],
     lacquer: ['lacquer', 0x17161a, 0x120e10],
     lace: ['lamellar', 0x167a88, 0xd23a1e],
-    gilt: ['gilt', 0xe0b050, 0xe0a848, 1.1],
+    gilt: ['gilt', 0xc89c50, 0xc49648],
     horn: ['gilt', 0xf0cf86, 0xf0c47c, 1.1],
     leather: ['leather', 0x2a201c, 0x2a1c1a],
     sash: ['brocade', 0x136e7c, 0xa8141c],
@@ -123,16 +123,16 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     steel: ['hammered', 0xaab0bc, 0xb8acae, 1.2],
     edge: ['gilt', 0xb9c0cc, 0xc4b8ba],
     lacquer: ['lacquer', 0x14161b, 0x1a1214],
-    accent: ['lacquer', 0x18b8c4, 0xe02a30, 1.2, 0.6],
+    accent: ['lacquer', 0x18a0ac, 0xc8262c, 1.1],
     accentcloth: ['linen', 0x126f7a, 0x8f1820],
     sash: ['wrap', 0x0f7d8a, 0xa3141f],
   },
   // Lion paladin: white and gold full plate, lion pauldrons, fur mantle and crown
   valiant: {
-    plate: ['ornate', 0xfafaff, 0xfcf6ee, 1.3],
-    steel: ['polish', 0xe4e6ee, 0xe8e0d8],
-    gold: ['polish', 0xf2b850, 0xf0ae44],
-    trim: ['knot', 0xf0bc58, 0xf0b048],
+    plate: ['ornate', 0xd4d6dc, 0xd8d2ca, 1.05],
+    steel: ['polish', 0xc4c8d0, 0xcac2ba],
+    gold: ['polish', 0xc89648, 0xc48e40],
+    trim: ['knot', 0xc89a50, 0xc49048],
     gem: ['gem', 0x1a7ae0, 0xe02030, 1.4],
     glove: ['leather', 0x6a5a48, 0x5e4a3c],
     cloth: ['wool', 0x17498f, 0x951a1c],
@@ -150,7 +150,7 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     jade: ['lacquer', 0x2fae84, 0x2fae84, 1.2],
     leather: ['leather', 0x3a3028, 0x3a2a24],
   },
-  // Grim headsman: pointed hood, iron mask with glowing eyes, ragged coat, chains and hooks
+  // Headsman: his face under a deep hood, ragged coat, iron, chains and keys
   executioner: {
     coat: ['wool', 0x23272d, 0x2b2224],
     cloth: ['wool', 0x2c3036, 0x33292a],
@@ -161,10 +161,8 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     glove: ['leather', 0x2a2422, 0x2a201e],
     iron: ['iron', 0x9ea3aa, 0xa49a94],
     bone: ['horn', 0xd8ccb4, 0xd2c2a8],
-    void: ['wool', 0x050506, 0x050505],
-    glow: ['glowing', 0x36d8f4, 0xff3a1a],
   },
-  // Storm monk: half robe, great prayer beads, glowing storm script on the bare arm
+  // Travelling monk: half robe, great prayer beads, tattooed arm
   monk: {
     cloth: ['linen', 0x9a4e1c, 0x7a2e1a],
     cloth2: ['wrap', 0xc9bda4, 0xc0b094],
@@ -174,24 +172,23 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     bronze: ['filigree', 0xc88a4a, 0xc07c42, 1.3],
     gilt: ['gilt', 0xd8a050, 0xd09448],
     bead: ['wood', 0x5a1f12, 0x2a1512, 1.1],
-    glow: ['silk', 0x12b4cc, 0xf02a18, 1, 1.4],
+    glow: ['linen', 0x1d3038, 0x3a1a18],
   },
-  // Dragon-fire knight: blackened jagged plate over glowing embers, horned dragon helm, torn cape
+  // Knight: dark layered plate over leather, bare head, torn cape
   dragoon: {
     steel: ['polish', 0x8c97a6, 0xa08c88],
     scale: ['scale', 0x2b5a68, 0x6e2420],
-    ember: ['ember', 0xffffff, 0xffffff],
-    glow: ['glowing', 0xff7a1c, 0xff5a14],
-    horn: ['horn', 0x6e6256, 0x6e5c4e, 1.3],
+    ember: ['leather', 0x33292a, 0x33282a],
+    glow: ['gem', 0x1a9ad8, 0xe02030, 1.2],
     glove: ['scale', 0x39424c, 0x4a3a38],
     cape: ['wool', 0x0f5468, 0x7a1418],
   },
-  // Shield-maiden of the sky: silver and gold feather armour, folded metal wings
+  // Shield-maiden: silver and gold plate over mail, fur collar, long braids
   valkyrie: {
-    steel: ['polish', 0xdfe6f0, 0xe8e2dc],
-    silver: ['feather', 0xe6ecf6, 0xefe8e2, 1.25],
-    gold: ['feather', 0xf6c566, 0xf6be5e, 1.35],
-    goldp: ['polish', 0xf0b850, 0xf0b04a],
+    steel: ['polish', 0xb4bac4, 0xbab4ae],
+    silver: ['feather', 0xb8bec8, 0xbcb8b2, 1.05],
+    gold: ['feather', 0xc89c58, 0xc49650, 1.05],
+    goldp: ['polish', 0xc0904a, 0xbc8a44],
     trim: ['knot', 0xf0bc58, 0xf0b450],
     gem: ['gem', 0x1a9ad8, 0xe02030, 1.4],
     cloth: ['wool', 0x123a86, 0x8e1420],
@@ -200,19 +197,19 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     fur: ['hair', 0xf6f0e4, 0xf4eadc, 1.25],
     hair: ['hair', 0xe2b768, 0xe0b060],
   },
-  // God of the fist: dark bronze skin, bronze and gold war gear, divine light and scarf in the player colour
+  // Prize fighter: bare chest, bronze gauntlets and a scarf in the player colour
   asura: {
     cloth: ['linen', 0x26262c, 0x2a2022],
     cloth2: ['wool', 0x4a2c26, 0x34191a],
     sash: ['silk', 0x0f7484, 0xa8141c],
     leather: ['leather', 0x2c201a, 0x2a1a18],
     plate: ['hammered', 0x5a4a3c, 0x54403a],
-    bronze: ['filigree', 0xc08848, 0xb87840, 1.25],
-    gilt: ['gilt', 0xe8b858, 0xe8b050, 1.1],
-    glow: ['silk', 0x0c9cc0, 0xec0c08, 1, 1.3],
+    bronze: ['filigree', 0xa07444, 0x9a6c40, 1.1],
+    gilt: ['gilt', 0xa88050, 0xa87c4c],
+    glow: ['gem', 0x1a9ad8, 0xe02030, 1.2],
     bead: ['wood', 0x4a1a12, 0x2a1210, 1.1],
   },
-  // Death's harvester: torn black robes over a cage of bone, soul fire in the player colour
+  // Scythe man: torn black robes and a deep hood
   reaper: {
     cloth: ['linen', 0x24252b, 0x272226],
     cloth2: ['wool', 0x3a3d46, 0x41353a],
@@ -220,11 +217,9 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     sash: ['linen', 0x0f6a7a, 0x98121a],
     leather: ['leather', 0x1c1a1b, 0x1e1819],
     iron: ['hammered', 0x6a6e78, 0x74686a],
-    bone: ['bone', 0xd2c3a0, 0xcfba9a, 1.05],
-    void: ['linen', 0x040405, 0x050304],
-    glow: ['silk', 0x10b8dc, 0xff2010, 1, 2.2],
+    shirt: ['linen', 0x1c1c20, 0x201a1c],
   },
-  // Wolf-skin raider: grey pelt, dark mail and bronze, war paint and cloak in the player colour
+  // Raider: grey fur cloak, dark mail and bronze, war paint and cloak in the player colour
   berserker: {
     cloth: ['wool', 0x3a322c, 0x382c28],
     sash: ['wool', 0x0f7484, 0x9c161c, 1.1],
@@ -233,39 +228,36 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     mail: ['mail', 0x868b94, 0x8c8686],
     bronze: ['filigree', 0xc49250, 0xbe8248, 1.2],
     bone: ['bone', 0xdccfb0, 0xd8c6a6, 1.1],
-    paint: ['linen', 0x1290b0, 0xc01a1c, 1, 0.35],
-    glow: ['silk', 0x10b8dc, 0xff2010, 1, 1.8],
+    paint: ['linen', 0x1a6a80, 0x9a1a1c],
+    glow: ['gem', 0x1a9ad8, 0xe02030, 1.2],
   },
-  // Tomb guardian: obsidian jackal, gold and lapis, white pleats, front panel and cape in the player colour
+  // Tomb guard: striped headcloth, gold and lapis, white pleats, front panel and cape in the player colour
   anubis: {
     cloth: ['linen', 0xe2d8c2, 0xdccdb4, 1.1],
     sash: ['silk', 0x0f7c8e, 0xa8141c, 1.1],
     leather: ['leather', 0x3a2a20, 0x38261e],
     scale: ['scale', 0x8a6236, 0x845432, 1.1],
-    gilt: ['gilt', 0xe8b858, 0xe8b050, 1.1],
-    bronze: ['filigree', 0xc08848, 0xb87840, 1.25],
+    gilt: ['gilt', 0xc0965a, 0xbc9054],
+    bronze: ['filigree', 0xa87848, 0xa07040, 1.1],
     lapis: ['lacquer', 0x16307e, 0x1c2a6c, 1.2],
-    jackal: ['lacquer', 0x15151a, 0x181316],
-    glow: ['silk', 0x10b8dc, 0xff2010, 1, 2],
+    glow: ['gem', 0x18a0a8, 0xc83028, 1.2],
   },
-  // Triton, water: scale armour and living water; coat, cape top and shin bands in the player colour
+  // Sailor of the coast guard: scale collar over a long coat; coat, cape and shin bands in the player colour
   poseidon: {
-    water: ['caustic', 0x8fe0ff, 0x8fe0ff, 1.2],
-    wave: ['caustic', 0xffffff, 0xffffff, 1.9],
-    foam: ['silk', 0xeafffa, 0xeafffa, 1, 0.35],
-    scale: ['scale', 0x4f9aa8, 0x4f9aa8, 1.3],
+    water: ['waves', 0x1c3450, 0x4a1418, 1.1],
+    foam: ['linen', 0xd8d2c0, 0xd8ccb8],
+    scale: ['scale', 0x5a7680, 0x6e6862, 1.2],
     pearl: ['hammered', 0xb8d4d8, 0xb8d4d8, 1.2],
     gilt: ['gilt', 0xe8c070, 0xe8b050, 1.1],
     cloth: ['linen', 0x142c3a, 0x1c2830],
-    sash: ['wool', 0x1a4fb4, 0xa8161e, 1.2],
+    sash: ['wool', 0x1a4590, 0x9c161c, 1.1],
     leather: ['leather', 0x2a2a2c, 0x2e2624],
-    glow: ['silk', 0x08c8e0, 0x08c8e0, 1, 1.4],
+    glow: ['gem', 0x1a9ad8, 0xe02030, 1.2],
   },
-  // Kagu, fire: lava cracks and flames on scorched arms; long coat and belt in the player colour
+  // Blacksmith: leather vest and long coat; coat and belt in the player colour
   surtr: {
-    flame: ['silk', 0xff4a04, 0xff4a04, 1, 1.7],
-    fire: ['glowing', 0xffffff, 0xffffff, 1],
-    magma: ['magma', 0xffffff, 0xffffff, 1.6],
+    flame: ['leather', 0x5a4636, 0x5a4636],
+    magma: ['leather', 0x2c2420, 0x2c2220],
     coat: ['leather', 0x184a80, 0x8a1618, 1.2],
     vest: ['leather', 0x2a2422, 0x2a2220, 1.1],
     cloth: ['wool', 0x26242a, 0x2a2224],
@@ -273,7 +265,7 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     iron: ['hammered', 0x5a5658, 0x5a5250, 1.1],
     sash: ['wool', 0x1488b4, 0xb8161e, 1.25],
   },
-  // Raiden, lightning: glowing bolts on skin and cloth; hood, side panels and sash in the player colour
+  // Drummer: open jacket and iron cuffs; hood, side panels and sash in the player colour
   raijin: {
     jacket: ['wool', 0x2a2438, 0x2c2230, 1.1],
     cloth: ['linen', 0x24222e, 0x282028, 1.1],
@@ -281,10 +273,9 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     leather: ['leather', 0x2a2426, 0x2c2222],
     iron: ['hammered', 0x6a6880, 0x74687a, 1.1],
     gilt: ['gilt', 0xf0c050, 0xf0c050, 1.15],
-    glow: ['silk', 0xffb400, 0xffb400, 1, 1.6],
-    arc: ['silk', 0x9a6cff, 0x9a6cff, 1, 1.8],
+    glow: ['gilt', 0xc89a48, 0xc89a48],
   },
-  // Sylph, wind: pale layered silk with jade swirls; scarf, ribbons and trim in the player colour
+  // Dancer: pale layered silk; scarf, ribbons and trim in the player colour
   fujin: {
     robe: ['silk', 0xe4eee8, 0xeee8e2, 1.05],
     mint: ['silk', 0x6fc8a8, 0x6fc8a8, 1.05],
@@ -293,21 +284,129 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     leather: ['leather', 0x3a3434, 0x3c3232],
     silver: ['filigree', 0xc8d2d4, 0xd2d0ce, 1.2],
     gilt: ['gilt', 0xd8c890, 0xd8c890, 1.1],
-    glow: ['silk', 0x10d890, 0x10d890, 1, 1.5],
-    gust: ['silk', 0xb8ffe4, 0xb8ffe4, 1, 0.5],
+    glow: ['gem', 0x1a9a78, 0x1a9a78, 1.1],
   },
-  // Atlas, earth: stone gauntlets, shoulders and boots with moss and crystals; collar, front and back cloth in the player colour
+  // Quarryman: heavy tunic, leather cuffs and boots; collar, front and back cloth in the player colour
   gaia: {
-    rock: ['rock', 0x8a8074, 0x8a8074, 1.1],
-    moss: ['moss', 0x9ac050, 0x9ac050, 1.1],
-    crystal: ['crystal', 0x0ca848, 0x0ca848, 1],
-    amber: ['crystal', 0xe07808, 0xe07808, 1],
-    glow: ['silk', 0x30e050, 0x30e050, 1, 1.4],
+    crystal: ['wood', 0x6a4a2c, 0x6a4a2c],
+    amber: ['bone', 0xd8ccb0, 0xd8ccb0],
     tunic: ['wool', 0x6a5238, 0x5e4a38, 1.1],
     cloth: ['wool', 0x3a322a, 0x382e28],
     sash: ['wool', 0x0f7c98, 0xa8141c, 1.2],
     leather: ['leather', 0x4a3424, 0x4a3024],
     gilt: ['gilt', 0xc89a50, 0xc89a50, 1.1],
+  },
+  // Thai sword dancer: silk breeches tied at the knee, inked back and arm, waist cloth in the player colour
+  krabi: {
+    cloth3: ['silk', 0x8a1c22, 0x23305e],
+    cloth2: ['wrap', 0xcfc4ac, 0xcfc4ac],
+    bronze: ['filigree', 0xb8864a, 0xb8864a, 1.1],
+    gilt: ['gilt', 0xc89a50, 0xc89a50],
+    leather: ['leather', 0x3a2418, 0x3a2418],
+    sash: ['silk', 0x12708a, 0xb01c22, 1.1],
+    panel: ['silk', 0x12708a, 0xb01c22, 1.1],
+    glow: ['linen', 0x1c2428, 0x1c2428],
+  },
+  // Thai boxer: silk shorts in the player colour, rope-bound hands, headband and armbands
+  nakmuay: {
+    shorts: ['silk', 0x145a8c, 0xa81a1e, 1.1],
+    trim: ['silk', 0xd8b060, 0xd8b060],
+    rope: ['wrap', 0xd8cdb4, 0xd8cdb4],
+    anklet: ['wrap', 0x1c1c20, 0x1c1c20],
+    sash: ['silk', 0xd8b060, 0xd8b060],
+  },
+  // Duellist: quilted jacket, white collar, tall boots, cape over the back in the player colour
+  fencer: {
+    jacket: ['quilt', 0x24303c, 0x40201f],
+    breeches: ['wool', 0x26221f, 0x26201e],
+    glove: ['leather', 0x4a3324, 0x40281c],
+    boots: ['leather', 0x2a1e18, 0x2a1e18],
+    goldp: ['polish', 0xb08a48, 0xb08a48],
+    trim: ['leather', 0x2a1e18, 0x2a1e18],
+    cape: ['wool', 0x17506e, 0x7e1a1e],
+    collar: ['linen', 0xe0dac8, 0xe0dac8],
+    skirt: ['quilt', 0x24303c, 0x40201f],
+    hair: ['hair', 0x5a3620, 0x5a3620],
+  },
+  // Pirate captain: long leather coat over a linen shirt, waist sash and bandana in the player colour
+  corsair: {
+    cloth: ['linen', 0xcfc6b2, 0xcfc6b2],
+    robe: ['leather', 0x1f3a4c, 0x5a1c1a, 1.1],
+    leather: ['leather', 0x33231a, 0x33231a],
+    sash: ['silk', 0x1788a0, 0xc4242a],
+    gilt: ['gilt', 0xc89a50, 0xc89a50],
+    bandana: ['linen', 0x1788a0, 0xc4242a],
+  },
+  // Gladiator: bare chest, plated sword arm, bronze greaves, kilt in the player colour
+  gladiator: {
+    cloth: ['wool', 0x1c5a78, 0x8e1a18],
+    strap: ['leather', 0x4a2e1c, 0x4a2e1c],
+    leather: ['leather', 0x5a3822, 0x5a3822],
+    bronze: ['hammered', 0xb08048, 0xb08048, 1.1],
+    iron: ['hammered', 0x8a8a90, 0x8a8a90],
+  },
+  // Aztec warrior: quilted cotton armour, feather cloak, loincloth and headband in the player colour
+  jaguar: {
+    leather: ['leather', 0x5a3c26, 0x5a3c26],
+    cloth3: ['linen', 0xc8bca4, 0xc8bca4],
+    quilt: ['quilt', 0xd2c6aa, 0xd2c6aa],
+    cape: ['wool', 0x146a80, 0xa02420],
+    feather: ['linen', 0x1e6a4a, 0x1e6a4a],
+    feather2: ['linen', 0xc8bca0, 0xc8bca0],
+    panel: ['linen', 0x146a80, 0xa02420],
+    belt: ['leather', 0x4a2e1c, 0x4a2e1c],
+    fur: ['wool', 0xb08850, 0xb08850],
+    collar: ['bone', 0x6a9a84, 0x6a9a84],
+  },
+  // Zulu warrior: hide kilt with tails, white fur on the calves, beads, armbands in the player colour
+  impi: {
+    hide: ['wool', 0x6a4a30, 0x6a4a30],
+    strap: ['wool', 0xb8a284, 0xb8a284],
+    fur: ['wool', 0xe0d8c8, 0xe0d8c8],
+    belt: ['leather', 0x3a2418, 0x3a2418],
+    bead: ['bone', 0xd8d0bc, 0xd8d0bc],
+    band: ['wool', 0xb08850, 0xb08850],
+    sash: ['wool', 0x1788a0, 0xc4242a],
+    wrap: ['wrap', 0xb8a284, 0xb8a284],
+  },
+  // Crusader: plain steel plate and closed helmet, pale tabard, cape in the player colour
+  crusader: {
+    plate: ['ornate', 0x9a9ea6, 0x9a9896],
+    glove: ['leather', 0x3a2a20, 0x3a2a20],
+    steel: ['polish', 0x9a9ea6, 0x9a9896],
+    gold: ['polish', 0x7a6a50, 0x7a6a50],
+    trim: ['leather', 0x3a2a20, 0x3a2a20],
+    cloth: ['wool', 0xd2ccbc, 0xd2ccbc],
+    cape: ['wool', 0x174a72, 0x8a181c],
+    helm: ['hammered', 0x8c9098, 0x8c8e92],
+  },
+  // Okinawan karate woman: short indigo jacket, pale trousers, sash in the player colour
+  ryukyu: {
+    gi: ['linen', 0x1c2c48, 0x501c20],
+    shirt: ['linen', 0xd8d2c2, 0xd8d2c2],
+    pants: ['linen', 0xd0c8b6, 0xd0c8b6],
+    leather: ['linen', 0x2a2622, 0x2a2622],
+    sash: ['silk', 0x1788a0, 0xc4242a],
+    gilt: ['gilt', 0xc89a50, 0xc89a50],
+  },
+  // Rajput warrior: saffron coat, steel arm and shin plates, turban in the player colour
+  rajput: {
+    cloth: ['linen', 0xd8d0bc, 0xd8d0bc],
+    leather: ['leather', 0x5a3822, 0x5a3822],
+    sash: ['silk', 0xd8a040, 0xd8a040],
+    gilt: ['gilt', 0xc89a50, 0xc89a50],
+    pearl: ['hammered', 0x9a9ea4, 0x9a9ea4],
+    foam: ['silk', 0xa82028, 0xa82028],
+    turban: ['silk', 0x146a8c, 0xb01c22],
+  },
+  // Fire boxer, the one fighter with a power: scorched arms, glowing wraps, open black jacket
+  blaze: {
+    jacket: ['leather', 0x242022, 0x261f1f],
+    cloth: ['wool', 0x1e1c20, 0x211c1c],
+    leather: ['leather', 0x2a1c16, 0x2a1a16],
+    sash: ['wool', 0x1a6e90, 0xa82018, 1.1],
+    wrap: ['wrap', 0x4a3c34, 0x4a3a34],
+    flame: ['silk', 0xff5a10, 0xff5a10, 1, 1.7],
   },
 };
 

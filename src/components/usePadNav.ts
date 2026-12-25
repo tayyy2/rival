@@ -101,7 +101,7 @@ function step(from: HTMLElement, dir: Dir, buttons: HTMLElement[]): HTMLElement 
       ? Math.max(0, r.top - a.bottom, a.top - r.bottom)
       : Math.max(0, r.left - a.right, a.left - r.right);
     // Sideways stays in the row; the cards and the dock are joined by going up and down
-    if (horizontal && gap > 120) continue;
+    if (horizontal && gap > 0) continue;
     const offCentre = horizontal
       ? Math.abs(r.top + r.bottom - a.top - a.bottom) / 2
       : Math.abs(r.left + r.right - a.left - a.right) / 2;

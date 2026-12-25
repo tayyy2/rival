@@ -1,24 +1,47 @@
 import * as THREE from 'three';
-import { paint, PAINT_GLSL } from '../rendering/stagePaint';
-import { createRng } from './foliage';
+import { LIGHT_GLSL, NOISE_GLSL, stageLight } from '../rendering/stageLight';
+import { PropHider } from '../rendering/seeThrough';
+import { createRng } from './trees';
 import { StageKit } from './stageKit';
 
-/** Makes hanging cloth of a painted material swing on the graphics card. Expects uv.y = 1 at the top edge and cloth hanging along local z. */
-export function windblown(mat: THREE.MeshLambertMaterial, strength: number): THREE.MeshLambertMaterial {
-  const before = mat.onBeforeCompile;
-  mat.onBeforeCompile = (shader, renderer) => {
-    before.call(mat, shader, renderer);
+/**
+ * Hanging cloth that swings on the graphics card. Expects uv.y = 1 at the top edge and folds along the width.
+ * `surface` sets `albedo` from `vClothUv`.
+ */
+export function clothMaterial(hider: PropHider, strength: number, surface: string): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.88 });
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, stageLight.uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uPaintTime;')
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec2 vClothUv;')
+      .replace('#include <beginnormal_vertex>', /* glsl */ `
+        vClothUv = uv;
         float drop = 1.0 - uv.y;
         float phase = position.x * 0.31 + position.z * 0.47;
-        transformed += normalize(vec3(position.x, 0.0, position.z)) * sin(uPaintTime * 3.4 + phase + position.y * 1.65) * ${strength.toFixed(3)} * drop;`
-      );
+        vec3 outward = normalize(vec3(position.x, 0.0, position.z));
+        float beat = uTime * 2.3 + phase + position.y * 1.65;
+        float swing = (sin(beat) * 0.7 + sin(beat * 2.3 + uv.x * 4.0) * 0.3) * ${strength.toFixed(3)} * drop;
+        float bend = (cos(beat) * 1.15 + cos(beat * 2.3 + uv.x * 4.0) * 1.1) * ${strength.toFixed(3)} * drop;
+        // Soft folds that hang from the rod and grow towards the hem
+        float fold = uv.x * 21.0 + sin(uv.y * 3.0 + phase) * 1.3;
+        vec3 sideways = normalize(cross(normal, vec3(0.0, 1.0, 0.0)));
+        vec3 objectNormal = normalize(normal - vec3(0.0, bend * dot(normal, outward), 0.0) + sideways * cos(fold) * 0.42 * (0.35 + drop));`)
+      .replace('#include <begin_vertex>', 'vec3 transformed = position + outward * swing + normal * sin(fold) * 0.022 * (0.35 + drop);');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec2 vClothUv;\n${LIGHT_GLSL}\n${NOISE_GLSL}
+        float edge(float at, float x) { float w = max(fwidth(x), 1e-4); return smoothstep(at - w, at + w, x); }`)
+      .replace('#include <color_fragment>', /* glsl */ `
+        vec3 albedo = vec3(0.5);
+        ${surface}
+        float thread = sNoise(vClothUv * vec2(420.0, 1100.0)) * 0.6 + sNoise(vClothUv * vec2(60.0, 140.0)) * 0.4;
+        // Sun-bleached above, dirty below, with a thin weave the light comes through
+        albedo *= (0.80 + 0.34 * thread) * mix(0.62, 1.08, smoothstep(0.0, 0.35, vClothUv.y + (sNoise(vClothUv * vec2(6.0, 14.0)) - 0.5) * 0.25));
+        diffuseColor.rgb = albedo;`)
+      .replace('#include <opaque_fragment>', `outgoingLight += diffuseColor.rgb * uSunLight * uDim * 0.10 * max(0.0, -dot(normal, normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz)));
+        #include <opaque_fragment>`);
   };
-  mat.customProgramCacheKey = ((key) => () => key.call(mat) + '|wind')(mat.customProgramCacheKey);
+  hider.patch(mat);
+  mat.customProgramCacheKey = () => `cloth|${strength}|${surface}`;
   return mat;
 }
 
@@ -31,12 +54,9 @@ export interface FlockOptions {
   low: number;
   high: number;
   size: number;
-  white: number;
-  shade: number;
-  tips: number;
 }
 
-/** White birds gliding in wide circles, a few wing beats at a time. One draw call. */
+/** Gulls gliding in wide circles, a few wing beats at a time. One draw call. */
 export function createFlock(kit: StageKit, o: FlockOptions): THREE.Mesh {
   const geo = new THREE.InstancedBufferGeometry();
   // Nose points along +x. The third number per corner is how far out on the wing it sits (sign = side)
@@ -69,17 +89,17 @@ export function createFlock(kit: StageKit, o: FlockOptions): THREE.Mesh {
   geo.setAttribute('aFlight', new THREE.InstancedBufferAttribute(new Float32Array(flight), 4));
   geo.instanceCount = o.count;
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...paint.uniforms, uWhite: { value: new THREE.Color(o.white) }, uShade: { value: new THREE.Color(o.shade) }, uTips: { value: new THREE.Color(o.tips) } },
+    uniforms: stageLight.uniforms,
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       attribute float aWing;
       attribute vec4 aOrbit;
       attribute vec4 aFlight; // angle, angular speed, size, beat
-      uniform float uPaintTime;
+      uniform float uTime;
       varying float vWing;
       varying vec3 vPos;
       void main() {
-        float t = uPaintTime;
+        float t = uTime;
         float a = aFlight.x + t * aFlight.y;
         vec2 out2 = vec2(cos(a), sin(a));
         vec2 ahead = vec2(-out2.y, out2.x) * sign(aFlight.y);
@@ -103,17 +123,14 @@ export function createFlock(kit: StageKit, o: FlockOptions): THREE.Mesh {
     fragmentShader: /* glsl */ `
       varying float vWing;
       varying vec3 vPos;
-      uniform vec3 uWhite;
-      uniform vec3 uShade;
-      uniform vec3 uTips;
-      ${PAINT_GLSL}
+      ${LIGHT_GLSL}
       void main() {
         vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
         vec3 eye = vPos - cameraPosition;
         if (dot(n, eye) > 0.0) n = -n;
-        vec3 col = mix(uShade, uWhite, pStep(0.1, dot(n, uSunDir), 0.05));
-        col = mix(col, uTips, pStep(0.86, vWing, 0.03));
-        gl_FragColor = vec4(paintToHdr(min(pAir(col, length(eye)), vec3(0.84))), 1.0);
+        vec3 albedo = mix(vec3(0.62, 0.62, 0.60), vec3(0.09, 0.09, 0.10), smoothstep(0.80, 0.92, vWing));
+        vec3 col = albedo * (uSunLight * max(dot(n, uSunDir), 0.0) * 0.32 + uSkyLight * (0.55 + 0.35 * n.y));
+        gl_FragColor = vec4(col * uDim, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }

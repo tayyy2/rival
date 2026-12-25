@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ARENA_RADIUS, FIGHTER_PROFILES, FighterClass, PillarObstacle } from '../types';
+import { ARENA_RADIUS, FighterClass, PillarObstacle } from '../types';
 import { BONE } from '../physics/ragdoll';
 import { Fighter } from '../entities/player';
 import { CombatAudio } from '../audio/combatAudio';
@@ -29,29 +29,51 @@ const WEAPON_FAMILY: Record<FighterClass, WeaponFamily> = {
   raijin: 'crusher',
   fujin: 'blade',
   gaia: 'crusher',
+  krabi: 'blade',
+  nakmuay: 'crusher',
+  fencer: 'blade',
+  corsair: 'blade',
+  gladiator: 'blade',
+  jaguar: 'greatsword',
+  impi: 'polearm',
+  crusader: 'crusher',
+  ryukyu: 'staff',
+  rajput: 'blade',
+  blaze: 'crusher',
 };
 
 export const FINISHER_CAPTIONS: Record<FighterClass, string> = {
   ronin: 'One Cut',
-  shinobi: 'Gone in the Dark',
-  vanguard: 'Crimson Farewell',
+  shinobi: 'Never Seen Coming',
+  vanguard: 'One Long Stroke',
   valiant: 'Final Verdict',
-  breaker: 'Earth Remembers',
+  breaker: 'Flattened',
   executioner: 'Sentence Served',
   warden: 'Line Unbroken',
-  dragoon: "Dragon's Descent",
-  valkyrie: 'Called to Valhalla',
-  asura: 'Divine Punishment',
-  reaper: 'Collected',
-  berserker: 'For the Halls',
-  anubis: 'Found Wanting',
-  kensai: 'Silent Storm',
+  dragoon: 'Ridden Down',
+  valkyrie: 'The Shield Held',
+  asura: 'Out Cold',
+  reaper: 'Cut and Gathered',
+  berserker: 'Broken Through',
+  anubis: 'The Border Is Closed',
+  kensai: 'Three Strokes',
   monk: 'Stillness',
-  poseidon: 'Lost at Sea',
-  surtr: 'Ash',
-  raijin: 'Struck Down',
-  fujin: 'Scattered',
-  gaia: 'Returned to Earth',
+  poseidon: 'Hook and Haul',
+  surtr: 'Beaten Flat',
+  raijin: 'The Last Beat',
+  fujin: 'The Dance Is Over',
+  gaia: 'Split Along the Grain',
+  krabi: 'The Dance Is Over',
+  nakmuay: 'Down for the Count',
+  fencer: 'Touche',
+  corsair: 'Over the Side',
+  gladiator: 'No Mercy Today',
+  jaguar: 'The Last Step',
+  impi: 'The Horns Meet',
+  crusader: 'The Wall Came Down',
+  ryukyu: 'The Gate Is Shut',
+  rajput: 'With Honour',
+  blaze: 'Down and Out',
 };
 
 type Key = [seconds: number, value: number];
@@ -110,8 +132,8 @@ const MAX_TURN = (36 * Math.PI) / 180;
 const MAX_TRAVEL = 7;
 const FINISHER_FOV = 39;
 
-/** The opening beat of an ultimate: about half a second on screen, then full speed again. */
-const ULT_TIME: Key[] = [[0, 0.1], [0.12, 0.22], [0.4, 0.4], [0.6, 1]];
+/** An ultimate opens almost standing still and stays a little slow until its last blow. */
+const ULT_TIME: Key[] = [[0, 0.1], [0.12, 0.22], [0.4, 0.4], [0.6, 0.65]];
 const ULT_PUSH = 0.15;
 
 const _look = new THREE.Vector3();
@@ -310,18 +332,19 @@ export class CinematicDirector {
     if (!this.loser) return;
     this.timeScale = this.skipped ? THREE.MathUtils.damp(this.timeScale, 1, 7, rawDt) : curve(this.style.time, this.t);
     this.weight = this.skipped ? 1 : THREE.MathUtils.smoothstep(this.t, 0, 0.5);
-    this.dim = THREE.MathUtils.damp(this.dim, this.t < this.style.duration - 0.4 ? 0.45 : 0, 4, rawDt);
+    this.dim = THREE.MathUtils.damp(this.dim, this.t < this.style.duration - 0.4 ? 0.25 : 0, 4, rawDt);
     this.focus = THREE.MathUtils.damp(this.focus, 1, 4, rawDt);
     if (!this.skipped) this.playBeats(this.lead, this.loser);
   }
 
   private updateUltimate(lead: Fighter, rawDt: number): void {
-    this.timeScale = curve(ULT_TIME, this.t);
     const live = lead.attack?.id === 'ultimate' && lead.attackTime < lead.attack.activeEnd;
-    this.dim = THREE.MathUtils.damp(this.dim, live ? 0.85 : 0, live ? 7 : 4, rawDt);
+    this.timeScale = live ? curve(ULT_TIME, this.t) : THREE.MathUtils.damp(this.timeScale, 1, 8, rawDt);
+    this.dim = THREE.MathUtils.damp(this.dim, live ? 0.3 : 0, live ? 7 : 4, rawDt);
     this.weight = THREE.MathUtils.smoothstep(this.t, 0, 0.45) * (1 - THREE.MathUtils.smoothstep(this.t, 0.6, 1.3));
     if (!live && this.t > 1.3 && this.dim < 0.01) {
       this.mode = 'idle';
+      this.timeScale = 1;
       this.dim = 0;
       this.lead = null;
     }
@@ -426,7 +449,6 @@ export class CinematicDirector {
     const fx = this.effects;
     const cls = winner.fighterClass;
     const chest = loser.ragdoll.pos[BONE.CHEST];
-    const color = Number.parseInt(FIGHTER_PROFILES[cls].accentHex.slice(1), 16);
     const ax = Math.sin(this.axis);
     const az = Math.cos(this.axis);
     const at = this.impact;
@@ -441,58 +463,38 @@ export class CinematicDirector {
     switch (this.family) {
       case 'blade':
         if (this.due(0, 0)) {
-          this.vfx.cutLight(at, this.axis, cls === 'vanguard' ? -0.9 : 0.35, color, 1);
-          fx.spawnSpray(at, _dir.set(ax, 0.35, az), 26, 0xfff0d0, 11, 0.3);
-          if (cls === 'shinobi') fx.spawnSmoke(winner.x, 0.7, winner.z, 10, 0x231d33, 1.6, 0.8, 2.2, 0.9);
+          this.vfx.cutLight(at, this.axis, cls === 'vanguard' ? -0.9 : 0.35, 1);
+          fx.spawnSpray(at, _dir.set(ax, 0.35, az), 16, 0xfff0d0, 9, 0.3);
         }
-        if (this.due(1, 0.45)) {
-          fx.spawnPetals(at.x, at.y, at.z, 34, cls === 'shinobi' ? 0x4a3d66 : 0xf2b8c0, 7, 2.4);
-          if (cls === 'shinobi') this.vfx.cutLight(at, this.axis, -0.6, color, 0.8);
-        }
-        if (this.due(2, 1.45)) fx.spawnDustRing(winner.x, winner.z, 14, 5, 0.5, 0.9);
+        if (this.due(1, 1.45)) fx.spawnDustRing(winner.x, winner.z, 14, 5, 0.5, 0.9);
         break;
       case 'greatsword':
         if (this.due(0, 0)) {
-          this.vfx.cutLight(at, this.axis, 0.75, color, 1.25);
-          fx.spawnBurst(at.x, at.y, at.z, 24, 0xffe2a0, 9, -10, 0.6, 1.2);
+          this.vfx.cutLight(at, this.axis, 0.75, 1.25);
+          fx.spawnSpray(at, _dir.set(ax, 0.5, az), 16, 0xfff0d0, 9, 0.4);
           fx.spawnDustRing(winner.x, winner.z, 16, 6.5);
         }
-        if (this.due(1, 0.4)) fx.spawnEmbers(at.x, 0.6, at.z, 34, 0xffd98a, 2.4, 1.8);
-        if (this.due(2, 1.5)) this.vfx.lightShaft(winner.x, winner.z, 0xffdf9e, 0.8, 1.2);
+        if (this.due(1, 1.5)) fx.spawnDust(winner.x, winner.z, 8, 2.2);
         break;
       case 'crusher':
         if (this.due(0, 0)) {
           at.set((winner.x + at.x) / 2, at.y, (winner.z + at.z) / 2);
-          this.vfx.breakGround(at.x, at.z, this.axis, 2.6, color, true);
+          this.vfx.crack(at.x, at.z, this.axis, 2.6, 0, 0xd8c4a0, 0.03, true, 0.05);
           fx.spawnDebris(at.x, at.z, 24, 6.5, 0.1, ax * 0.6, az * 0.6);
           fx.spawnDustRing(at.x, at.z, 20, 7.5, 0.8, 1.2);
-          fx.spawnBurst(at.x, at.y, at.z, 22, 0xffb060, 10, -14, 0.6, 1.3);
         }
-        if (this.due(1, 0.5)) fx.spawnEmbers(at.x, 0.3, at.z, 22, 0xff8a3c, 2, 1.6);
-        if (this.due(2, 1.6)) fx.spawnSmoke(winner.x, 0.3, winner.z, 10, 0x9b8d7c, 1.8, 0.7, 2.8, 1.4);
+        if (this.due(1, 0.5)) fx.spawnDust(at.x, at.z, 10, 2.6);
         break;
       case 'polearm':
         if (this.due(0, 0)) {
-          if (cls === 'kensai') this.vfx.cutLight(at, this.axis, 0.12, color, 1.3);
-          else this.vfx.pierceLight(at, _dir.set(ax, 0.06, az), color);
-          fx.spawnSpray(at, _dir.set(ax, 0.1, az), 34, 0xffefc8, 15, 0.13);
+          if (cls === 'kensai' || cls === 'reaper') this.vfx.cutLight(at, this.axis, 0.12, 1.3);
+          fx.spawnSpray(at, _dir.set(ax, 0.1, az), 20, 0xffefc8, 12, 0.13);
         }
-        if (this.due(1, 0.35)) {
-          if (cls === 'kensai') fx.spawnPetals(at.x, at.y, at.z, 32, 0x5f9a4c, 8, 2.4);
-          else fx.spawnRing(at.x, at.y, at.z, color, 0.3, 2.4, 0.4, true, 0.4);
-        }
-        if (this.due(2, 1.4)) fx.spawnDustRing(winner.x, winner.z, 14, 5);
+        if (this.due(1, 1.4)) fx.spawnDustRing(winner.x, winner.z, 14, 5);
         break;
       case 'staff':
-        if (this.due(0, 0)) {
-          fx.spawnRing(at.x, at.y, at.z, color, 0.2, 2.2, 0.35, true);
-          fx.spawnSpray(at, _dir.set(ax, 0.3, az), 20, 0xe8fff6, 9, 0.35);
-        }
-        if (this.due(1, 0.55)) {
-          fx.spawnRing(at.x, 0.1, at.z, color, 0.4, 5, 0.7, false, 0.45);
-          fx.spawnSmoke(at.x, 0.2, at.z, 12, 0xb9cfc8, 2.4, 0.6, 2.8, 1.5);
-        }
-        if (this.due(2, 1.2)) fx.spawnEmbers(winner.x, 0.4, winner.z, 26, 0x9ff5dd, 1.8, 2);
+        if (this.due(0, 0)) fx.spawnDustRing(at.x, at.z, 12, 4.5);
+        if (this.due(1, 0.55)) fx.spawnDust(at.x, at.z, 10, 2.6);
         break;
     }
   }

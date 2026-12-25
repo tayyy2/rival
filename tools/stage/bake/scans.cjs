@@ -1,0 +1,12 @@
+// Scanned surfaces (Poly Haven, ambientCG) -> public/assets/surfaces/<name>_c.jpg (colour, evened out to a middle of 0.5) and <name>_n.jpg (normal x, normal y, roughness)
+const sharp=require(process.env.NM+'/sharp'),path=require('path'),fs=require('fs');const SRC=process.env.TEX||path.join(__dirname,'../dl/tex'),OUT=process.env.OUT+'/../surfaces';fs.mkdirSync(OUT,{recursive:true});
+const L=v=>{v/=255;return v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4)},G=l=>255*(l<=.0031308?l*12.92:1.055*Math.pow(l,1/2.4)-.055);
+const raw=async(f,n,c)=>{const s=sharp(path.join(SRC,f)).resize(n,n,{kernel:'lanczos3'}).removeAlpha();return (c===1?s.greyscale():s).toColourspace(c===1?'b-w':'srgb').raw().toBuffer()};
+const JOBS={ // name: files, size, how much of the scan's own hue stays, contrast, quality
+ stone:{b:'rock_surface',n:1024,hue:.5,con:1.15,q:86},rock:{b:'rock_boulder_dry',n:1024,hue:.7,con:1,q:82},wood:{b:'rough_wood',n:1024,hue:.6,con:1,q:82},gravel:{b:'clean_pebbles',n:1024,hue:.7,con:1.1,q:78},
+ marble:{f:['marble/Marble012_2K-JPG_Color.jpg','marble/Marble012_2K-JPG_NormalGL.jpg','marble/Marble012_2K-JPG_Roughness.jpg'],n:1024,hue:.8,con:1.25,q:86}};
+(async()=>{for(const [k,j] of Object.entries(JOBS)){if(process.argv[2]&&!process.argv.slice(2).includes(k))continue;const [c,nr,r,ao]=j.f||[j.b+'_diff.jpg',j.b+'_nor.jpg',j.b+'_rough.jpg',j.b+'_ao.jpg'];const n=j.n;const C=await raw(c,n,3),N=await raw(nr,n,3),R=await raw(r,n,1);const A=ao&&fs.existsSync(path.join(SRC,ao))?await raw(ao,n,1):null;
+ const m=[0,0,0];const lin=new Float32Array(n*n*3);for(let i=0;i<n*n;i++)for(let c=0;c<3;c++){const v=L(C[i*3+c])*(A?.35+.65*A[i]/255:1);lin[i*3+c]=v;m[c]+=v}for(let c=0;c<3;c++)m[c]/=n*n;
+ let rm=0;const o=Buffer.alloc(n*n*3),p=Buffer.alloc(n*n*3);for(let i=0;i<n*n;i++){const e=[0,1,2].map(c=>lin[i*3+c]/m[c]);const l=(e[0]*.3+e[1]*.59+e[2]*.11);for(let c=0;c<3;c++){let v=l+(e[c]-l)*j.hue;v=Math.max(0,1+(v-1)*j.con)*.5;o[i*3+c]=Math.min(255,G(Math.min(1,v)))}p[i*3]=N[i*3];p[i*3+1]=N[i*3+1];p[i*3+2]=R[i];rm+=R[i]}
+ await sharp(o,{raw:{width:n,height:n,channels:3}}).jpeg({quality:j.q,mozjpeg:true}).toFile(OUT+'/'+k+'_c.jpg');await sharp(p,{raw:{width:n,height:n,channels:3}}).jpeg({quality:j.q,chromaSubsampling:'4:4:4',mozjpeg:true}).toFile(OUT+'/'+k+'_n.jpg');
+ console.log(k,'mean',m.map(v=>v.toFixed(3)).join(' '),'rough',(rm/n/n/255).toFixed(2),fs.statSync(OUT+'/'+k+'_c.jpg').size>>10,fs.statSync(OUT+'/'+k+'_n.jpg').size>>10,'KB')}})()

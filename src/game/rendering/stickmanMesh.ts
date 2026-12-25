@@ -12,7 +12,7 @@ import { WeaponProp, loadShieldProp, loadWeaponProp } from './weaponProps';
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 /** Share of the blade, from the hilt, that leaves no streak. */
-const TRAIL_FROM = 0.42;
+const TRAIL_FROM = 0.74;
 const _mid = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
@@ -102,6 +102,7 @@ export class StickmanVisualRig {
   private baseWeaponEmissive: number;
   private readonly trails: SwingTrail[];
   private readonly pair: Pair | undefined;
+  private readonly reverseGrip: boolean | undefined;
   private strike: Strike = 'right';
   private weaponLength: number;
   private readonly fighterClass: FighterClass;
@@ -123,7 +124,7 @@ export class StickmanVisualRig {
   constructor(opts: StickmanRigOptions) {
     this.scale = opts.scale;
     this.fighterClass = opts.fighterClass;
-    this.pair = MOVESETS[opts.fighterClass].pair;
+    ({ pair: this.pair, reverseGrip: this.reverseGrip } = MOVESETS[opts.fighterClass]);
     const s = opts.scale;
     const isP1 = opts.playerSlot === 0;
     const teamColor = isP1 ? 0x2de1c2 : 0xf05d4f;
@@ -258,6 +259,17 @@ export class StickmanVisualRig {
         case 'raijin':
         case 'fujin':
         case 'gaia':
+        case 'blaze':
+        case 'krabi':
+        case 'nakmuay':
+        case 'fencer':
+        case 'corsair':
+        case 'gladiator':
+        case 'jaguar':
+        case 'impi':
+        case 'crusader':
+        case 'ryukyu':
+        case 'rajput':
         case 'valkyrie':
         case 'dragoon':
           return {
@@ -1476,8 +1488,9 @@ export class StickmanVisualRig {
 
     // --- 6. SHIELD ASSEMBLY ---
     this.shieldMesh = new THREE.Group();
-    this.hasEnergyShield = opts.fighterClass !== 'warden';
-    if (opts.fighterClass === 'warden') {
+    const { shield } = getWeaponSpec(opts.fighterClass);
+    this.hasEnergyShield = !shield;
+    if (shield) {
       const shGeo = new THREE.CylinderGeometry(0.49 * s, 0.49 * s, 0.055 * s, 18);
       shGeo.rotateX(Math.PI / 2);
       const core = new THREE.Mesh(shGeo, armorMat);
@@ -1515,10 +1528,10 @@ export class StickmanVisualRig {
     }
     this.group.add(this.shieldMesh);
 
-    // Parry / Windup Telegraph Halo
+    // Marks the moment to parry
     const teleGeo = new THREE.RingGeometry(0.24 * s, 0.35 * s, 28);
     this.telegraphMat = new THREE.MeshBasicMaterial({
-      color: 0xffb703,
+      color: 0xff4d4d,
       transparent: true,
       opacity: 0,
       side: THREE.DoubleSide,
@@ -1622,9 +1635,10 @@ export class StickmanVisualRig {
       this.props.push(prop);
     };
     const weapon = arm(this.weaponGroup);
-    const offhand = this.pair === 'twin' ? arm(this.offhandGroup) : Promise.resolve();
-    const shield = opts.fighterClass === 'warden'
-      ? loadShieldProp(opts.scale).then((prop) => {
+    const offhand = this.pair === 'twin' || this.pair === 'punch' ? arm(this.offhandGroup) : Promise.resolve();
+    const { shield: size } = getWeaponSpec(opts.fighterClass);
+    const shield = size
+      ? loadShieldProp(size, opts.scale).then((prop) => {
           if (this.isDisposed) return;
           this.shieldMesh.clear();
           this.shieldMesh.add(prop);
@@ -1646,18 +1660,6 @@ export class StickmanVisualRig {
     return parts;
   }
 
-  public setBodyVisible(visible: boolean): void {
-    if (this.human) this.human.root.visible = visible;
-    this.weaponGroup.visible = visible;
-    this.offhandGroup.visible = visible;
-    if (!visible) this.shieldMesh.visible = false;
-  }
-
-  /** 0 = wings folded, 1 = fully spread. */
-  public setWings(open: number): void {
-    if (this.human) this.human.wingTarget = open;
-  }
-
   public setHitFlash(amount: number, colorHex = 0xffffff): void {
     this.bodyMaterials.forEach((m, i) => {
       if (amount > 0.02) {
@@ -1673,8 +1675,8 @@ export class StickmanVisualRig {
 
   public setTrail(active: boolean, colorHex: number, strength = 1): void {
     const { strike } = this;
-    const limb = this.pair === 'fists' || strike === 'footL' || strike === 'footR';
-    this.trails[0].fade(active && (limb || strike !== 'left'), colorHex, strength * (limb ? 0.75 : 1));
+    const limb = this.pair === 'fists' || strike === 'footL' || strike === 'footR' || strike === 'arm';
+    this.trails[0].fade(active && (limb || (strike !== 'left' && strike !== 'shoulder')), colorHex, strength * (limb ? 0.6 : 1));
     this.trails[1].fade(active && !limb && (strike === 'left' || strike === 'both'), colorHex, strength);
   }
 
@@ -1702,7 +1704,10 @@ export class StickmanVisualRig {
     const kicks = strike === 'footL' || strike === 'footR';
     const both = strike === 'both';
     let left = strike === 'left' || strike === 'footL';
-    if (kicks) {
+    if (strike === 'arm') {
+      this.weaponBaseWorld.lerpVectors(pos[BONE.EL_L], pos[BONE.HA_L], 0.3);
+      this.weaponTipWorld.copy(pos[BONE.HA_L]);
+    } else if (kicks) {
       const foot = pos[left ? BONE.FT_L : BONE.FT_R];
       this.weaponBaseWorld.copy(foot).lerp(pos[left ? BONE.KN_L : BONE.KN_R], 0.3);
       this.weaponTipWorld.subVectors(foot, this.weaponBaseWorld).normalize().multiplyScalar(0.09 * s).add(foot);
@@ -1842,10 +1847,13 @@ export class StickmanVisualRig {
           ? null
           : THREE.MathUtils.clamp(leftGrip, -this.leftGripFront - gripSlide, this.maxLeftGrip - gripSlide),
       pair: this.pair,
+      reverseGrip: this.reverseGrip,
     }, dt);
     const { weaponDir, weaponEdge, leftDir, leftEdge } = this.human ?? ragdoll;
-    this.placeWeapon(this.offhandGroup, this.human?.gripL ?? haL, leftDir, leftEdge, gripSlide);
-    this.placeWeapon(this.weaponGroup, this.human?.gripR ?? haR, weaponDir, weaponEdge, gripSlide);
+    // A punch dagger points where the knuckles do, its crossbar runs through the fist
+    const punch = this.pair === 'punch';
+    this.placeWeapon(this.offhandGroup, this.human?.gripL ?? haL, punch ? leftEdge : leftDir, punch ? leftDir : leftEdge, gripSlide);
+    this.placeWeapon(this.weaponGroup, this.human?.gripR ?? haR, punch ? weaponEdge : weaponDir, punch ? weaponDir : weaponEdge, gripSlide);
     this.followStrike(ragdoll);
 
     if (focusFull) {
@@ -1865,9 +1873,8 @@ export class StickmanVisualRig {
     if (this.hasEnergyShield && this.shieldGlowMat) {
       // For two-handed weapon wielders, hide the floating hex shield when idle so both hands
       // look cleanly clasped on the sword hilt; materialize a sleek parry ward while guarding!
-      // Real fighters block with the weapon itself, so only a faint shimmer marks a guard
-      const visAmount = this.human ? Math.min(1, guardFactor * 0.18 + parryFlash * 0.6) : Math.max(guardFactor, parryFlash);
-      this.shieldMesh.children[0].visible = this.shieldMesh.children[1].visible = !this.human;
+      // Real fighters block with the weapon itself
+      const visAmount = this.human ? 0 : Math.max(guardFactor, parryFlash);
       this.shieldMesh.visible = visAmount > 0.04;
       if (this.shieldMesh.visible) {
         this.shieldMesh.position.copy(haR).addScaledVector(_dir, 0.24 * this.scale).addScaledVector(_fwd, 0.14 * this.scale);
@@ -1901,15 +1908,13 @@ export class StickmanVisualRig {
       this.shieldMesh.scale.setScalar(1.0 + guardFactor * 0.14 + parryFlash * 0.2);
     }
 
-    if (telegraphRatio > 0.01) {
+    // Only the moment to parry is marked, small enough not to hang over the fight
+    if (isParryWindow && telegraphRatio > 0.01) {
       this.telegraphRing.visible = true;
-      this.telegraphRing.position.set(head.x, head.y + 0.48 * this.scale, head.z);
+      this.telegraphRing.position.set(head.x, head.y + 0.34 * this.scale, head.z);
       this.telegraphRing.lookAt(cameraPos);
-      const sc = isParryWindow ? 0.85 + Math.sin(telegraphRatio * 14) * 0.18 : 1.7 - telegraphRatio * 0.7;
-      // Small enough to read as a cue without covering the fight
-      this.telegraphRing.scale.setScalar(sc * 0.55);
-      this.telegraphMat.color.setHex(isParryWindow ? 0xff4d4d : 0xffb703);
-      this.telegraphMat.opacity = isParryWindow ? 0.8 : 0.45;
+      this.telegraphRing.scale.setScalar(0.24 + Math.sin(telegraphRatio * 14) * 0.03);
+      this.telegraphMat.opacity = 0.75;
     } else {
       this.telegraphRing.visible = false;
       this.telegraphMat.opacity = 0;

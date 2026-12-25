@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { StrikeboundEngine } from './game/core/engine';
 import { FighterHudState, HudSnapshot } from './game/types';
+import { FightHudRehearsal } from './components/FightHudRehearsal';
 import { GameHud } from './components/GameHud';
 import { usePadNav } from './components/usePadNav';
 
@@ -43,7 +44,6 @@ const INITIAL_HUD: HudSnapshot = {
   cameraStyle: 'duel',
   stage: 'courtyard',
   roundNumber: 1,
-  roundTimer: 120,
   roundsToWin: 2,
   p1: makeInitialFighter(0),
   p2: makeInitialFighter(1),
@@ -101,6 +101,7 @@ export default function App() {
           }
         }}
       />
+      <FightHudRehearsal hud={hud} />
       <GameHud
         hud={hud}
         padActive={padActive}

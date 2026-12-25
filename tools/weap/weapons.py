@@ -85,58 +85,6 @@ def habaki(m,B,y0,h,w,t,z):
     ring=[(1,-.8),(1,.55),(.35,1),(-.35,1),(-1,.55),(-1,-.8),(-.75,-1),(.75,-1)];st=[]
     for f,k in((0,1.02),(.02,1.06),(.93,1.0),(1,.90)): st.append([(a*t/2*k,y0+h*f,z+b*w/2*k) for a,b in ring])
     m.loft(np.array(st),B,[0,.004,.036,.04],np.linspace(0,1,9),hc=tuple(range(8)),hr=(1,2))
-def halberd():
-    m=Mesh();seed(31)
-    wd=wood(200,.9,.105,'fine_grained_wood',(1.25,.98,.76),rot=True,contrast=1.35,sat=1.2,crop=(.1,.4),rough=.46,dirt=.3,seedn=31)
-    bl=blade(230,.80,.215,edge=.150,seedn=32,tone=.02,dirt=.6);st_=metal(170,.35,.10,*STEEL,seedn=33,rough=.36,pat=.45,mdark=.75);lt=leather(130,.30,.105,(.50,.42,.40),.02,seedn=34)
-    br=metal(90,.25,.10,*BRASS,seedn=35,rough=.32,pat=.4);en=engraved(110,.105,.105,*BRASS,'scroll',seedn=36,dep=.0006)
-    # etched border and scales on the axe strip (dragon scales fading in from the socket)
-    h=bl.h;U,V=grid(h,bl.Lu,bl.Lv);z=sst(.063,.069,V)*sst(.134,.120,V);row=np.floor(V/.0085);px=((U/bl.Lu*80+(row%2)*.5)%1)-.5;py=(V/.0085)%1;arc=np.exp(-((np.hypot(px*1.25,py*.9-.0)-.62)/.07)**2);line=np.exp(-((V-.0635)/.0009)**2)+np.exp(-((V-.0600)/.0006)**2);e=np.clip(arc*z+line,0,1)
-    bl.hgt-=e*2.2e-4;bl.rgb=mix(bl.rgb,np.ones((h,W,3))*col(.20,.17,.13),e*.75);bl.rough=np.clip(bl.rough+.25*e,0,1)
-    r=.0163;oc=poly(8)
-    shaft(m,wd,-.652,1.07,r,r,24,(-.62,-.095,.115,.665,1.02),oc)
-    m.lathe([(y,r+.0011) for y in np.linspace(-.095,.115,36)],lt,24,shape=oc,disp=True,cap0=False,cap1=False)
-    for y in(-.098,.118):collar(m,br,y,r+.0032,.008,24,shape=None)
-    # socket
-    y=1.0;m.lathe(rnd([(y,r*.8,0),(y,r+.0050),(y+.008,r+.0050),(y+.009,r+.0030),(y+.022,r+.0030),],.0012),st_,24,shape=oc,cap1=False)
-    m.lathe([(y+.022,r+.0030),(y+.052,r+.0030)],en,24,shape=oc,cap0=False,cap1=False)
-    m.lathe(rnd([(y+.052,r+.0030,0),(y+.053,r+.0050),(y+.061,r+.0050),(y+.063,r+.0034),(y+.215,r+.0034),(y+.217,r+.0056),(y+.226,r+.0056),(y+.229,r+.0010),(y+.245,.0125,.004),(y+.250,.0165,.003),(y+.258,.0165,.003),(y+.263,.0118)],.0013),st_,24,shape=oc,cap0=False)
-    yc=1.137
-    # axe blade: crescent edge, concave shoulders
-    a0=(1.092,.014);a1=(1.178,.014);e0=(.985,.150);e1=(1.300,.128)
-    axeblade(m,bl,bez(a0,a1),bez(e0,(1.055,.232),(1.235,.226),e1),bez(a0,(1.090,.060),(1.060,.105),e0),bez(a1,(1.180,.055),(1.225,.095),e1),.0062,.0030,.00025,.70,.215)
-    # rear fluke, hooked down
-    f=np.linspace(0,1,16);c=bez((1.137,-.012),(1.142,-.065),(1.142,-.120),(1.080,-.178))(f);hh=np.interp(f,[0,.12,.5,.85,1],[.030,.021,.0175,.0085,.0008]);hx=np.interp(f,[0,.5,1],[.0062,.0045,.0006])
-    k=[(1,0),(.45,.8),(0,1),(-.45,.8),(-1,0),(-.45,-.8),(0,-1),(.45,-.8)];sweep(m,c,hh,hx,bl,k,hc=(0,4),v=[0,.13,.25,.13,0,.13,.25,.13,0],cap1=False)
-    # top spike
-    ys=np.array([1.255,1.262,1.285,1.32,1.38,1.44,1.48,1.495,1.50]);rr=np.interp(ys,[1.255,1.285,1.32,1.48,1.50],[.0105,.0128,.0126,.0040,.0005]);ring=[(1,0),(.12,.9),(0,1),(-.12,.9),(-1,0),(-.12,-.9),(0,-1),(.12,-.9)]
-    st=np.array([[(a*R_*.72,yy,b*R_*1.25) for a,b in ring] for yy,R_ in zip(ys,rr)]);m.loft(st,bl,(ys-1.2)/.40,[.25,.14,.01,.14,.25,.14,.01,.14,.25],hc=(0,1,3,4,5,7),cap1=False)
-    # langets on the +-X faces with rivets
-    for s in(1,-1):
-        yy=np.array([.665,.672,.690,.712,.725,.80,.90,1.004]);wz=np.array([.0008,.0045,.0078,.0066,.0056,.0058,.0062,.0068]);x0=r*.93;t=.0030
-        st=np.array([[(s*(x0-.002),a,-b),(s*(x0+t*.7),a,-b),(s*(x0+t),a,-b*.72),(s*(x0+t),a,b*.72),(s*(x0+t*.7),a,b),(s*(x0-.002),a,b)] for a,b in zip(yy,wz)]);m.loft(st,st_,yy/st_.Lu,[0,.1,.15,.45,.5,.6,.7],hc=(0,1,2,3,4,5))
-        for q in(.691,.765,.845,.925,.985): rivet(m,br,s*(x0+t),q,0,.0040,.0024,s)
-        for q in(1.075,1.198): rivet(m,br,s*(r+.0030),q,0,.0048,.003,s)
-    m.lathe(rnd([(-.60,r*.8,0),(-.60,r+.0042),(-.608,r+.0042),(-.609,r+.0026),(-.648,r+.0022),(-.650,r+.0042),(-.658,r+.0042),(-.662,.0120),(-.700,.0016,.002),(-.702,.0004,0)],.0014),st_,24,shape=oc)
-    export('dragon_halberd',m,[wd,bl,st_,lt,br,en],q=(92,91,84))
-def staff():
-    m=Mesh();wd=wood(260,.95,.10,'rosewood_veneer1',(.62,.56,.50),rot=True,contrast=.75,sat=.72,crop=(.05,.42),rough=.33,dirt=.35,seedn=41)
-    cd=cord(130,.21,.105,col(.29,.05,.045),.0035,seedn=42);gd=cord(60,.21,.105,col(.70,.52,.24),.0030,seedn=43);dr=engraved(320,.17,.105,*BRONZE,'dragon',seedn=44,dep=.0011);bz=metal(130,.25,.10,*BRONZE,seedn=45,rough=.30,pat=.40)
-    yc=.20;R0,R1=.0166,.0140;rad=lambda y:lerp(R0,R1,min(1,abs(y-yc)/.95)**1.6)
-    J=(-.105,.115,.285,.505,-.575,.975);ys=shaft_y(-.735,1.135,.045,J);m.lathe([(y,rad(y)) for y in ys],wd,20)
-    for a,b in((-.105,.115),(.285,.505)):
-        m.lathe([(y,rad(y)+.0006) for y in np.linspace(a,b,4)],cd,20,cap0=False,cap1=False)
-        for p,q in((a-.011,a),(b,b+.011)):
-            m.lathe(rnd([(p,rad(p)*.9,0),(p,rad(p)+.0018),(q,rad(q)+.0018),(q,rad(q)*.9,0)]),gd,20,cap0=False,cap1=False)
-    for s,e in((-1,-.75),(1,1.15)):
-        a=lambda d:e-s*d;ri=.0140
-        P=lambda L:[(a(d),r_)+tuple(k) for d,r_,*k in L]
-        m.lathe(rnd(P([(.198,ri*.9,0),(.198,ri+.0030),(.193,ri+.0030),(.192,ri+.0019),(.187,ri+.0019),(.186,ri+.0040),(.180,ri+.0040),(.179,ri+.0014,0)]),.0010),bz,24,cap0=False,cap1=False)
-        yy=np.linspace(a(.179),a(.012),50);m.lathe([(y,ri+.0011) for y in yy],dr,24,cap0=False,cap1=False,disp=True,u0=-yy[0]/dr.Lu+.01)
-        dr_fix(m,dr,yy)
-        m.lathe(rnd(P([(.013,ri*.9,0),(.013,ri+.0040),(.006,ri+.0040),(.0055,ri+.0022),(.004,ri+.0018,.001),(.0005,ri*.62,.002),(0,.0006,0)]),.0010),bz,24)
-    export('dragon_staff',m,[wd,cd,gd,dr,bz],q=(92,91,84))
-def dr_fix(m,B,yy): pass
 def grip_oval(m,B,y0,y1,rx,rz,n=24,st=60,bend=None,disp=True,wa=0.):
     ys=np.linspace(y0,y1,st);f=np.linspace(-1,1,st);k=1+wa*(f*f-.4);st_=[(y,rz*q) for y,q in zip(ys,k)];m.lathe(st_,B,n,ex=rx/rz,disp=disp,bend=bend)
 def ninjato():
@@ -229,5 +177,5 @@ def greataxe():
     m.lathe(rnd([(-.505,r*.8,0),(-.505,r+.0055),(-.552,r+.0065),(-.562,r+.003,.004),(-.565,.0004,0)],.002),ir,24,**ov)
     # head tilt keeps the top horn as the highest point (tip)
     export('great_axe',m,[wd,bl,ir,lt,st_],q=(92,91,84))
-ALL=dict(spear=spear,naginata=naginata,halberd=halberd,staff=staff,ninjato=ninjato,odachi=odachi,greatsword=greatsword,greataxe=greataxe)
+ALL=dict(spear=spear,naginata=naginata,ninjato=ninjato,odachi=odachi,greatsword=greatsword,greataxe=greataxe)
 for n in sys.argv[sys.argv.index('--')+1:]: ALL[n]()

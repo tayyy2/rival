@@ -2,6 +2,16 @@ import * as THREE from 'three';
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
+/** Waits for some work, but no longer than until `stop` says so. */
+export async function unless(stop: () => boolean, work: Promise<unknown>): Promise<void> {
+  let done = false;
+  const finished = work.finally(() => (done = true));
+  const stopped = async () => {
+    while (!done && !stop()) await nextFrame();
+  };
+  await Promise.race([finished, stopped()]);
+}
+
 /** Sends the textures of some objects to the graphics card, one per frame, so that no frame waits for all of them. */
 export async function uploadTextures(renderer: THREE.WebGLRenderer, roots: THREE.Object3D[], cancelled: () => boolean): Promise<void> {
   const textures = new Set<THREE.Texture>();

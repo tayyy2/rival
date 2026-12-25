@@ -1,4 +1,4 @@
-import { CH, LEFT, Pose, POSE_SIZE, RIGHT, createPose, dampedKick, smooth } from './poseTrack';
+import { CH, LEFT, Pose, POSE_SIZE, RIGHT, createPose, dampedKick, knuckled, smooth } from './poseTrack';
 import type { Pair, Stance } from './poseTrack';
 
 export type HitLevel = 'high' | 'mid' | 'low';
@@ -70,7 +70,7 @@ export function clearFloor(p: Pose, blade: number): void {
 
 /** Reactions are written for the right hand: an axe in the left mirrors it by `u`, fists stay turned as in the stance. */
 export function dressPair(p: Pose, pair: Pair | undefined, ready: Pose, u = 1): void {
-  if (pair === 'fists') {
+  if (knuckled(pair)) {
     p.set(ready.subarray(CH.D, CH.D + 6), CH.D);
     p.set(ready.subarray(CH.LD, CH.LD + 6), CH.LD);
   } else if (pair === 'twin') {
@@ -150,7 +150,7 @@ export function writeHit(p: Pose, i: ReactionInput): void {
   swingWeapon(p, side * (long ? 14 : 46) * arms, 0);
   if (i.power > 0.55 || p[CH.HOLD] < 0.5) {
     letGo(p);
-    const cradle = i.level === 'mid' && i.pair !== 'twin' ? smooth((sec - 0.12) / 0.14) * hurt : 0;
+    const cradle = i.level === 'mid' && (!i.pair || i.pair === 'fists') ? smooth((sec - 0.12) / 0.14) * hurt : 0;
     toward(p, CH.L, -0.34, -0.3, 0.14, slack);
     p[CH.L] -= 0.1 * arms * (1 - cradle);
     p[CH.L + 1] += 0.22 * arms * (1 - cradle);

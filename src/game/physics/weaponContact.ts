@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MOVESETS } from '../animation/movesets';
-import type { Strike } from '../animation/poseTrack';
+import { knuckled, type Strike } from '../animation/poseTrack';
 import type { Fighter } from '../entities/player';
 import { getWeaponSpec } from '../weapons/definitions';
 import { BONE } from './ragdoll';
@@ -22,9 +22,10 @@ const BODY: [number, number, number][] = [
 const SAMPLES = 14;
 /** In-between positions checked per step, since a fast tip covers 25 cm in one. */
 const SWEEP = 3;
-const SHIELD_RADIUS = 0.3;
 const FIST_RADIUS = 0.09;
 const SHIN_RADIUS = 0.08;
+const SHOULDER_RADIUS = 0.12;
+const DAGGER_RADIUS = 0.02;
 
 /** A straight stretch of whatever does the hitting. */
 interface Edge {
@@ -43,7 +44,8 @@ export function strikingNode(att: Fighter): number {
   const { strike } = att.ragdoll;
   if (strike === 'footL') return BONE.FT_L;
   if (strike === 'footR') return BONE.FT_R;
-  return strike === 'left' || strike === 'shield' ? BONE.HA_L : BONE.HA_R;
+  if (strike === 'shoulder') return BONE.SH_L;
+  return strike === 'left' || strike === 'shield' || strike === 'arm' ? BONE.HA_L : BONE.HA_R;
 }
 
 /** Limb from `a` to `b` and `more` metres beyond. */
@@ -60,25 +62,29 @@ function strikingEdges(att: Fighter, out: [Edge, Edge]): number {
   const { pos, strike } = body;
   if (strike === 'footL') limb(out[0], pos[BONE.KN_L], pos[BONE.FT_L], 0.1 * scale, SHIN_RADIUS * scale);
   else if (strike === 'footR') limb(out[0], pos[BONE.KN_R], pos[BONE.FT_R], 0.1 * scale, SHIN_RADIUS * scale);
-  if (strike === 'footL' || strike === 'footR') return 1;
+  else if (strike === 'shoulder') limb(out[0], pos[BONE.SH_L], pos[BONE.EL_L], 0, SHOULDER_RADIUS * scale);
+  else if (strike === 'arm') limb(out[0], pos[BONE.EL_L], pos[BONE.HA_L], 0.08 * scale, FIST_RADIUS * scale);
+  if (strike === 'footL' || strike === 'footR' || strike === 'arm' || strike === 'shoulder') return 1;
 
   const set = MOVESETS[att.fighterClass];
+  const { bladeLength, shield = 0 } = getWeaponSpec(att.fighterClass);
   const hands = strike === 'both' ? ['R', 'L'] : strike === 'left' ? ['L'] : ['R'];
   hands.forEach((side, i) => {
     const hand = pos[side === 'L' ? BONE.HA_L : BONE.HA_R];
-    if (set.pair === 'fists') {
-      limb(out[i], pos[side === 'L' ? BONE.EL_L : BONE.EL_R], hand, 0.08 * scale, FIST_RADIUS * scale);
+    if (knuckled(set.pair)) {
+      const [more, radius] = set.pair === 'punch' ? [getWeaponSpec(att.fighterClass).bladeLength, DAGGER_RADIUS] : [0.08, FIST_RADIUS];
+      limb(out[i], pos[side === 'L' ? BONE.EL_L : BONE.EL_R], hand, more * scale, radius * scale);
       return;
     }
     const dir = side === 'L' ? body.leftDir : body.weaponDir;
     out[i].from.copy(hand).addScaledVector(dir, (body.gripSlide - set.butt) * scale);
-    out[i].to.copy(hand).addScaledVector(dir, (body.gripSlide + getWeaponSpec(att.fighterClass).bladeLength) * scale);
+    out[i].to.copy(hand).addScaledVector(dir, (body.gripSlide + bladeLength) * scale);
     out[i].radius = 0;
   });
   if (strike !== 'shield') return hands.length;
   out[1].from.copy(pos[BONE.HA_L]);
   out[1].to.copy(pos[BONE.HA_L]);
-  out[1].radius = SHIELD_RADIUS * scale;
+  out[1].radius = shield * 0.4 * scale;
   return 2;
 }
 

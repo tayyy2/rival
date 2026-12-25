@@ -8,7 +8,6 @@ coverage/
 !.env.example
 
 # Old stage images and an unused weapon: no code refers to them
-public/assets/env/*.hdr
 public/assets/env/*.jpg
 public/assets/textures/japanese_stone_wall_*
 public/assets/textures/monastery_stone_floor_*

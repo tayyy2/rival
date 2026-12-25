@@ -7,7 +7,7 @@ async function main(){document.body.style.margin='0';const W=480,H=560,O=120,OH=
  const e:any=new StrikeboundEngine(d,()=>{});e.loop.stop();e.setMode('local');await e.environment.setStage('courtyard');e.input.sample=()=>({...no});
  const [p,n]=(q.get('part')||'0,1').split(',').map(Number);const list=FIGHTER_CLASSES.filter((_,i)=>i%n===p);
  const sheet=document.createElement('canvas');sheet.width=O*list.length;sheet.height=OH*2;const g=sheet.getContext('2d')!;
- for(let c=0;c<list.length;c++){const cls=list[c];e.setFighterClass(0,cls);e.setFighterClass(1,cls);await Promise.all(e.fighters.map((f:any)=>f.rig.ready));await sleep(120);
+ for(let c=0;c<list.length;c++){const cls=list[c];e.setFighterClass(0,cls);e.setFighterClass(1,cls);await Promise.all(e.fighters.map((f:any)=>f.rig.ready));await sleep(2500);
   e.startMatch();let k=0;while(e.phase!=='fighting'&&k++<900){e.simTime+=1/60;e.updateSimulation(1/60)}for(let i=0;i<50;i++){e.simTime+=1/60;e.updateSimulation(1/60)}
   for(let s=0;s<2;s++){const f=e.fighters[s],o=e.fighters[1-s];const keep=e.updateCamera;
    e.updateCamera=()=>{const h=new THREE.Vector3();const b=f.rig.group.getObjectByName('Bip01_Head');if(b){b.updateWorldMatrix(true,false);h.setFromMatrixPosition(b.matrixWorld)}else h.copy(f.ragdoll.pos[0]);

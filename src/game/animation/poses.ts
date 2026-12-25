@@ -4,7 +4,7 @@ import { BONE } from '../physics/ragdoll';
 import { contactTime } from '../combat/attack';
 import { getAttackDef } from '../weapons/attacks';
 import { BLINKS, writeBlink } from './blinks';
-import { MANNERS, breathe, linger } from './manners';
+import { MANNERS, breathe, linger, weave } from './manners';
 import { MOVESETS, Moveset } from './movesets';
 import { ULTIMATE_MOVES } from './ultimateMoves';
 import { getWeaponSpec } from '../weapons/definitions';
@@ -12,7 +12,7 @@ import {
   HitLevel, Planter, clearFloor, dressPair, ReactionInput, createPlanter, plantFeet, reactionFeet, writeBlockHit, writeGetup, writeHit,
   writeRecoil, writeStagger,
 } from './reactions';
-import { CH, GripState, LEFT, Pair, Pose, POSE_SIZE, PoseKey, PoseTrack, RIGHT, Strike, V3, applyKey, createPose, hump, mixPose, smooth } from './poseTrack';
+import { CH, GripState, LEFT, Pair, Pose, POSE_SIZE, PoseKey, PoseTrack, RIGHT, Strike, V3, applyKey, createPose, hump, knuckled, mixPose, smooth } from './poseTrack';
 
 type Anim =
   | 'idle'
@@ -91,6 +91,7 @@ interface CompiledMoveset {
   victory: Pose;
   parry: PoseTrack;
   throw: PoseTrack;
+  cheer: PoseTrack | null;
   attacks: Record<AttackKind, PoseTrack>;
 }
 
@@ -123,6 +124,7 @@ function compile(cls: FighterClass): CompiledMoveset {
     victory: still(set.victory),
     parry: new PoseTrack(set.parry, ready, ready, set.stance, null),
     throw: new PoseTrack(set.throw, ready, ready, set.stance, null),
+    cheer: set.cheer ? new PoseTrack(set.cheer[1], ready, ready, set.stance, null) : null,
     attacks,
   };
 }
@@ -232,8 +234,8 @@ function aimAtHeight(p: Pose, mem: Memory, track: PoseTrack, def: AttackDef, sec
   const q = _aim;
   const strike = track.strikeOf(contact);
   const kick = strike === 'footL' ? CH.KL : strike === 'footR' ? CH.KR : -1;
-  const { hand, d } = strike === 'left' ? LEFT : RIGHT;
-  const bare = kick >= 0 || weapon.pair === 'fists';
+  const { hand, d } = strike === 'left' || strike === 'arm' ? LEFT : RIGHT;
+  const bare = kick >= 0 || strike === 'arm' || knuckled(weapon.pair);
   const blade = bare ? 0 : weapon.blade;
   const flat = Math.hypot(q[d], q[d + 2]) || 1e-3;
   if (sec < contact || dt < 0) {
@@ -246,7 +248,7 @@ function aimAtHeight(p: Pose, mem: Memory, track: PoseTrack, def: AttackDef, sec
     const y = handY + q[d + 1] * along;
     // A lying body is a thin target, a standing one spans the whole trunk
     const lying = smooth((0.75 - height) / 0.35) * (grounded ? 1 : 0);
-    const over = y - clamp(y, height - lerp(0.35, 0.06, lying), height + lerp(0.32, 0.08, lying));
+    const over = y - clamp(y, height - lerp(def.isLow ? 0.95 : 0.35, 0.06, lying), height + lerp(0.32, 0.08, lying));
     const want = clamp(over, -0.6, 1.5);
     const rate = dt < 0 ? 1 : Math.min(1, dt * 24);
     mem.aimDrop += (want - mem.aimDrop) * rate;
@@ -422,6 +424,7 @@ export function writeMartialPose(
   const cls = state.fighterClass ?? (state.twoHanded === false ? 'warden' : 'ronin');
   const c = compiled[cls];
   const m = c.set;
+  const { shield } = getWeaponSpec(cls);
   const { anim, time } = state;
   const sinY = Math.sin(yaw);
   const cosY = Math.cos(yaw);
@@ -524,6 +527,17 @@ export function writeMartialPose(
       if (expected > 0.05) lunge *= clamp(moved / expected, 0, 1);
     }
     trackFeet(p, track, sec, lunge);
+    if (attack === 'ultimate' && rootY <= 0.02 && speed > 2) {
+      // The legs run for as long as the body is carried at the rival
+      const run = smooth((speed - 2) / 3);
+      mem.gait += clamp(dt, 0, 0.05) * 14;
+      _carry.set(p);
+      stepFeet(_carry, m, { phase: mem.gait, dirX, dirZ, stride: 0.5, lift: 0.24, keep: 0.12, drive: 0.7 });
+      for (let i = 0; i < 3; i++) {
+        p[CH.FL + i] = lerp(p[CH.FL + i], _carry[CH.FL + i], run);
+        p[CH.FR + i] = lerp(p[CH.FR + i], _carry[CH.FR + i], run);
+      }
+    }
     const reachFor = (state.targetDist ?? 0) / scale;
     if (state.targetHeight !== undefined && attack !== 'ultimate') {
       const left = Math.max(0, contactTime(def) - Math.max(sec, def.windup * 0.5)) * lunge;
@@ -533,7 +547,7 @@ export function writeMartialPose(
     if (rootY > 0) {
       airborneFeet(p, m, rootY, vy, smooth((sec - def.windup * 0.8) / (def.activeEnd - def.windup)));
     }
-    liftKicks(p);
+    if (attack !== 'heavy_side') liftKicks(p);
     if (state.charge !== undefined) strain(p, state.charge, time);
     if (attack === 'heavy_side') planted = 0.08;
     else if (attack === 'heavy_back') hopBack(p, sec - contactTime(def));
@@ -586,6 +600,7 @@ export function writeMartialPose(
   } else if (anim === 'guard') {
     p.set(c.guard);
     breathe(p, manner, time, 0.5);
+    weave(p, manner, time);
     const walk = state.speedRatio > 0.06 ? clamp(speed / 0.8, 0, 1) : 0;
     standOn(p, m, 1.18);
     if (walk > 0) {
@@ -614,7 +629,7 @@ export function writeMartialPose(
     const swing = Math.sin(mem.gait);
     p[CH.TW] += swing * (7 + sprint * 8) * manner.roll * sp;
     p[CH.R + 1] += (bob - 0.5) * (0.02 + 0.03 * m.mass) * sp;
-    if (p[CH.HOLD] < 0.5 && cls !== 'warden') {
+    if (p[CH.HOLD] < 0.5 && !shield) {
       p[CH.L + 2] -= swing * (0.16 + sprint * 0.12) * sp;
       p[CH.L + 1] -= swing * 0.1 * sprint;
       if (m.pair) {
@@ -628,7 +643,7 @@ export function writeMartialPose(
     p[CH.LN] = lerp(0.14, 0.03, (rising + 1) / 2);
     p[CH.Y] = 0.88;
     p[CH.R + 1] += 0.06 - rising * 0.05;
-    if (p[CH.HOLD] < 0.5 && cls !== 'warden') {
+    if (p[CH.HOLD] < 0.5 && !shield) {
       p[CH.L] = -0.42;
       p[CH.L + 1] = -0.02 - rising * 0.1;
       p[CH.L + 2] = 0.2;
@@ -656,7 +671,7 @@ export function writeMartialPose(
     p[CH.Y] = lerp(0.76, 0.65, burst);
     p[CH.LN] = 0.12 + dirZ * 0.16 * burst;
     p[CH.SD] = dirX * 0.17 * burst;
-    if (cls === 'warden') for (let i = 0; i < 3; i++) p[CH.L + i] = c.guard[CH.L + i];
+    if (shield) for (let i = 0; i < 3; i++) p[CH.L + i] = c.guard[CH.L + i];
     // The foot on the side of travel reaches out, the other one pushes off
     const reach = 0.24 + burst * 0.22;
     const rightLeads = Math.abs(dirX) > 0.4 ? dirX > 0 : m.stance.R[1] > m.stance.L[1];
@@ -692,7 +707,8 @@ export function writeMartialPose(
     p[CH.LN] += pant * 0.012;
     standOn(p, m);
   } else if (anim === 'victory') {
-    p.set(c.victory);
+    if (c.cheer) c.cheer.sample(Math.min(1, (time - mem.since) / m.cheer![0]), p);
+    else p.set(c.victory);
     breathe(p, manner, time);
     standOn(p, m, 0.45);
   } else {
@@ -712,6 +728,8 @@ export function writeMartialPose(
   if (planted > 0 && continuous) {
     const ground = { x: rootX, z: rootZ, sin: sinY, cos: cosY, scale, vx: mem.vx / scale, vz: mem.vz / scale };
     plantFeet(mem.planter, p, mem.current, ground, dt, planted, anim === 'stagger' ? 0.2 : anim === 'heavy_side' ? 0.11 : 0.13);
+    // The foot that kicks out of a side step leaves the ground it was walking on
+    liftKicks(p);
   } else {
     mem.planter.on = false;
   }
@@ -732,11 +750,11 @@ export function writeMartialPose(
     mem.current[CH.FL + 1] += lift;
     mem.current[CH.FR + 1] += lift;
   }
-  solve(out, mem.current, rootX, rootY, rootZ, Math.sin(yaw + spin), Math.cos(yaw + spin), scale, m.pair, state);
+  solve(out, mem.current, rootX, rootY, rootZ, Math.sin(yaw + spin), Math.cos(yaw + spin), scale, m, state);
   if (state.ragdollOut) {
     state.ragdollOut.spin = spin;
     state.ragdollOut.strike = strike;
-    if (cls === 'warden') state.ragdollOut.openL = 0;
+    if (shield) state.ragdollOut.openL = 0;
   }
 }
 
@@ -800,6 +818,24 @@ function turnHand(p: Pose, d: number, e: number, elbow: THREE.Vector3, hand: THR
   }
 }
 
+/** A blade held in reverse lies along the outside of the forearm, not through it. */
+function layAlong(p: Pose, d: number, elbow: THREE.Vector3, hand: THREE.Vector3, sinY: number, cosY: number, sideSign: number): void {
+  const wx = elbow.x - hand.x;
+  const wz = elbow.z - hand.z;
+  const f = _joint;
+  f[0] = -wx * cosY + wz * sinY;
+  f[1] = elbow.y - hand.y;
+  f[2] = wx * sinY + wz * cosY;
+  const n = Math.hypot(f[0], f[1], f[2]) || 1;
+  for (let i = 0; i < 3; i++) f[i] /= n;
+  const w = smooth((p[d] * f[0] + p[d + 1] * f[1] + p[d + 2] * f[2] - 0.35) / 0.35);
+  if (w <= 0) return;
+  const k = sideSign * 0.7 * f[0] - 0.7 * f[1];
+  const off = [sideSign * 0.7 - k * f[0], -0.7 - k * f[1], -k * f[2]];
+  const tilt = 0.24 / (Math.hypot(off[0], off[1], off[2]) || 1);
+  for (let i = 0; i < 3; i++) p[d + i] = lerp(p[d + i], f[i] + off[i] * tilt, w);
+}
+
 function solve(
   out: THREE.Vector3[],
   p: Pose,
@@ -809,7 +845,7 @@ function solve(
   sinY: number,
   cosY: number,
   scale: number,
-  pair: Pair | undefined,
+  { pair, reverseGrip }: Moveset,
   state: { weaponDirOut?: THREE.Vector3; weaponEdgeOut?: THREE.Vector3; ragdollOut?: GripState }
 ): void {
   const put = (idx: number, x: number, y: number, z: number) => {
@@ -887,14 +923,20 @@ function solve(
   // ---- Elbows hang below the hands, or lift out to the side for high guards
   const elbow = (idx: number, sh: V3, hand: V3, sideSign: number, lift: number) => {
     const high = clamp((hand[1] - sh[1]) * 1.6, 0, 0.7);
-    bend(sh, hand, UPPER_ARM, FOREARM, sideSign * (0.35 + lift * 0.9 + high * 0.5), -1 + lift * 1.1, -0.25 + high * 1.1, _joint);
+    const side = Math.min(1, lift);
+    const front = Math.max(0, lift - 1);
+    bend(sh, hand, UPPER_ARM, FOREARM, sideSign * (0.35 + side * 0.9 + high * 0.5 - front * 0.9), -1 + side * 1.1, -0.25 + high * 1.1 + front * 1.6, _joint);
     putV(idx, _joint);
   };
   elbow(BONE.EL_R, _sr, _r, 1, p[CH.ER]);
   elbow(BONE.EL_L, _sl, _l, -1, p[CH.EL]);
 
   // ---- What the hands hold, or how they are turned when empty
-  const fists = pair === 'fists';
+  const fists = knuckled(pair);
+  if (reverseGrip) {
+    layAlong(p, CH.D, out[BONE.EL_R], out[BONE.HA_R], sinY, cosY, 1);
+    layAlong(p, CH.LD, out[BONE.EL_L], out[BONE.HA_L], sinY, cosY, -1);
+  }
   if (fists) turnHand(p, CH.D, CH.E, out[BONE.EL_R], out[BONE.HA_R], sinY, cosY, 1, p[CH.OR]);
   if (fists || (!hold && !pair)) turnHand(p, CH.LD, CH.LE, out[BONE.EL_L], out[BONE.HA_L], sinY, cosY, -1, p[CH.OL]);
   const world = (v: THREE.Vector3, o: number) =>

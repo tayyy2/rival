@@ -81,8 +81,10 @@ export function computeEnemyAiInput(
     return out;
   }
 
-  // Defensive timing read when opponent swings
-  if (opp.attack && dist < 4.5 && ai.stamina > 18 && !opp.whiffRecovering) {
+  if (opp.attack?.id === 'ultimate') {
+    // It cannot be outrun: brace for all of it, if seen in time
+    if (ai.aiGuardTimer <= 0 && !opp.whiffRecovering && Math.random() < skill * dt * 2.5) ai.aiGuardTimer = Math.max(0, opp.attack.activeEnd - opp.attackTime);
+  } else if (opp.attack && dist < 4.5 && ai.stamina > 18 && !opp.whiffRecovering) {
     const windProg = opp.attackTime / Math.max(0.1, contactTime(opp.attack));
     if (windProg > 0.38 && windProg < 0.98 && ai.aiGuardTimer <= 0 && !isParryCommitted(ai)) {
       const roll = Math.random();
@@ -194,7 +196,7 @@ export function computeEnemyAiInput(
   }
 
   if (ai.airborne) {
-    // A second jump carries a winged fighter over the rival or out of a strike's way
+    // A second jump carries the fighter over the rival or out of a strike's way
     if (ai.airJumps > 0 && !ai.airAttackUsed && ai.vy < 1 && ai.y > 0.4 && Math.random() < skill * 0.12) {
       out.jumpPressed = true;
       out.moveX = desiredFwdX * _aiRight.x + desiredFwdZ * _aiRight.z;

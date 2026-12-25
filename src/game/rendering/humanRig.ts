@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { FighterClass } from '../types';
-import type { Pair } from '../animation/poseTrack';
+import { knuckled, type Pair } from '../animation/poseTrack';
 import { ActiveRagdoll, BONE } from '../physics/ragdoll';
 import { ClothChains } from './cloth';
 import { lightFighter } from './fighterLight';
@@ -61,12 +61,6 @@ interface HandBind {
 const HIP_HEIGHT = 0.895;
 const MODEL_FWD = new THREE.Vector3(0, 0, 1);
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
-const WING_AXIS = new THREE.Vector3(0, 0, 1);
-/** Turn of the shoulder, wrist and tip joints between folded and fully spread. */
-const WING_SPREAD = [25, 50, 68].map(THREE.MathUtils.degToRad);
-/** How far folded wings sweep back behind the fighter; they come round flat as they open. */
-const WING_SWEEP = THREE.MathUtils.degToRad(42);
-
 /** Bend of the ankle in a kick, radians. */
 const POINTED_TOES = 0.75;
 
@@ -111,6 +105,8 @@ export interface HumanPoseInput {
   leftGrip?: number | null;
   /** Something of its own in each hand, or nothing but fists. */
   pair?: Pair;
+  /** The weapons may point back along the forearms. */
+  reverseGrip?: boolean;
 }
 
 /** Drives a skinned human skeleton from the 14-node combat ragdoll using analytic IK. */
@@ -126,11 +122,6 @@ export class HumanRig {
   public readonly leftDir = new THREE.Vector3(0, 1, 0);
   public readonly leftEdge = new THREE.Vector3(0, 0, 1);
 
-  /** 0 = wings folded, 1 = fully spread; the wings follow with a little delay. */
-  public wingTarget = 0;
-  private readonly wings: { bone: THREE.Object3D; rest: THREE.Quaternion; up: THREE.Vector3; sweep: number; spread: number; joint: number }[] = [];
-  private wingOpen = 0;
-  private wingClock = 0;
   private readonly cloth: ClothChains;
   private readonly scale: number;
   private readonly fighterClass: FighterClass;
@@ -151,6 +142,7 @@ export class HumanRig {
   private readonly facing = new THREE.Vector3();
   private readonly facingLeft = new THREE.Vector3();
   private readonly a = new THREE.Vector3();
+  private readonly turned = new THREE.Vector3();
   private readonly b = new THREE.Vector3();
   private readonly c = new THREE.Vector3();
   private readonly target = new THREE.Vector3();
@@ -186,16 +178,6 @@ export class HumanRig {
       }
     });
 
-    for (const side of ['L', 'R']) {
-      WING_SPREAD.forEach((spread, joint) => {
-        const bone = model.getObjectByName(`wing_${side}_${joint}`);
-        if (!bone) return;
-        const up = new THREE.Vector3(0, 1, 0);
-        if (bone.parent) up.applyQuaternion(bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert());
-        const sweep = joint > 0 ? 0 : side === 'L' ? WING_SWEEP : -WING_SWEEP;
-        this.wings.push({ bone, rest: bone.quaternion.clone(), up, sweep, spread, joint });
-      });
-    }
     this.cloth = new ClothChains(model, this.bind('Pelvis').bone, scale);
     this.arms = { L: this.bindArm('L'), R: this.bindArm('R') };
     this.legs = { L: this.bindLeg('L'), R: this.bindLeg('R') };
@@ -366,8 +348,9 @@ export class HumanRig {
     outGrip: THREE.Vector3,
     axis: THREE.Vector3,
     edge: THREE.Vector3,
-    /** Nothing in the hand: the fingers point exactly where the edge says. */
-    empty: boolean
+    /** Nothing in the hand, or a dagger's crossbar: the fingers point exactly where the edge says. */
+    empty: boolean,
+    reverse = false
   ): void {
     const arm = this.arms[side];
     const hand = this.hands[side];
@@ -387,6 +370,7 @@ export class HumanRig {
     if (active) {
       // Knuckles line up with the cutting edge; ease off so the wrist never over-bends
       this.a.subVectors(grip, elbow).normalize();
+      if (reverse) axis = this.turnOver(axis, this.a);
       frame(this.a, axis, handQ);
       this.b.copy(this.a).multiplyScalar(empty ? 0 : 0.8).addScaledVector(edge, 0.55);
       this.b.addScaledVector(axis, -this.b.dot(axis));
@@ -427,6 +411,12 @@ export class HumanRig {
       this.setWorld(arm.end, handQ);
     }
     arm.end.bone.getWorldPosition(outGrip).add(this.a.copy(hand.grip).applyQuaternion(handQ));
+  }
+
+  /** Thumb side of a hand whose weapon points back: towards the pommel, by way of the forearm while it turns over. */
+  private turnOver(axis: THREE.Vector3, forearm: THREE.Vector3): THREE.Vector3 {
+    const w = THREE.MathUtils.smoothstep(-axis.dot(forearm), 0, 0.5);
+    return w === 0 ? axis : this.turned.copy(axis).multiplyScalar(1 - 2 * w).addScaledVector(forearm, 1 - Math.abs(1 - 2 * w)).normalize();
   }
 
   private solveLeg(side: Side, ragdoll: ActiveRagdoll, active: boolean): void {
@@ -475,18 +465,6 @@ export class HumanRig {
     dir.y = THREE.MathUtils.clamp(dir.y, -room / (1.3 * this.scale), 0.35);
     dir.normalize();
     edge.crossVectors(dir, WORLD_UP).normalize();
-  }
-
-  private poseWings(dt: number): void {
-    if (this.wings.length === 0) return;
-    this.wingOpen = THREE.MathUtils.damp(this.wingOpen, this.wingTarget, this.wingTarget > this.wingOpen ? 13 : 5, dt);
-    this.wingClock += dt;
-    const beat = Math.sin(this.wingClock * 4.2) * 0.12 * this.wingOpen;
-    for (const { bone, rest, up, sweep, spread, joint } of this.wings) {
-      const angle = spread * this.wingOpen + (joint === 0 ? beat : beat * 0.35);
-      bone.quaternion.copy(rest).multiply(_q.setFromAxisAngle(WING_AXIS, angle));
-      if (sweep !== 0) bone.quaternion.premultiply(_q.setFromAxisAngle(up, sweep * (1 - this.wingOpen)));
-    }
   }
 
   public sync(ragdoll: ActiveRagdoll, input: HumanPoseInput, dt = 1 / 60): void {
@@ -545,7 +523,7 @@ export class HumanRig {
       this.weaponEdge.normalize();
     }
     this.openHand('R', active ? ragdoll.openR : 0.3, dt);
-    this.solveArm('R', ragdoll, p[BONE.HA_R], active, this.gripR, this.weaponDir, this.weaponEdge, input.pair === 'fists');
+    this.solveArm('R', ragdoll, p[BONE.HA_R], active, this.gripR, this.weaponDir, this.weaponEdge, knuckled(input.pair), input.reverseGrip);
 
     if (!active) this.layDown('R', this.gripR, this.weaponDir, this.weaponEdge);
 
@@ -562,9 +540,8 @@ export class HumanRig {
       this.leftEdge.lerp(twoHanded ? this.weaponEdge : ragdoll.leftEdge, twoHanded ? 1 : follow).normalize();
     }
     this.openHand('L', !active ? 0.3 : twoHanded ? 0 : ragdoll.openL, dt);
-    this.solveArm('L', ragdoll, grip, active, this.gripL, this.leftDir, this.leftEdge, !twoHanded && input.pair !== 'twin');
+    this.solveArm('L', ragdoll, grip, active, this.gripL, this.leftDir, this.leftEdge, !twoHanded && input.pair !== 'twin', input.reverseGrip);
     if (!active) this.layDown('L', this.gripL, this.leftDir, this.leftEdge);
-    this.poseWings(dt);
     this.cloth.update(dt, this.a.copy(MODEL_FWD).applyQuaternion(this.hipsQ));
   }
 

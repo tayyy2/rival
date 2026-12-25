@@ -7,6 +7,12 @@ import { StaminaCallbacks, spendStamina } from './stamina';
 /** Share of the active phase after which a swing can be chained or cancelled. */
 export const CANCEL_POINT = 0.92;
 
+/** Share of its listed stamina that a swing really takes. Everything else is paid in full. */
+const STRIKE_COST = 0.3;
+
+/** Radians per second a swing turns after its target until it lands: enough for someone running round, while a roll or blink still slips it. */
+export const TRACKING = 6.5;
+
 /** Holding a heavy attack back makes it hit harder; a full charge goes through a guard. */
 export const CHARGE = {
   /** Point of the windup where the weapon is held. */
@@ -17,7 +23,7 @@ export const CHARGE = {
   damage: 0.65,
   poise: 1.1,
   /** Per second. */
-  staminaDrain: 9,
+  staminaDrain: 6,
 } as const;
 
 /** Goes over from a normal heavy to the held one. */
@@ -74,7 +80,7 @@ export function initiateAttack(
   stamCb: StaminaCallbacks
 ): AttackStartResult {
   const def = getAttackDef(f.fighterClass, kind);
-  if (kind !== 'ultimate' && !spendStamina(f, def.staminaCost, stamCb)) {
+  if (kind !== 'ultimate' && !spendStamina(f, def.staminaCost * STRIKE_COST, stamCb)) {
     return { started: false, isUltimate: false };
   }
 
@@ -99,6 +105,7 @@ export function initiateAttack(
     f.iframes = def.duration + 0.12;
     f.ultAimX = opp.x;
     f.ultAimZ = opp.z;
+    f.ultReach = def.range;
     f.ultYaw = f.yaw;
   }
 

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Fighter } from '../entities/player';
 import { BONE } from '../physics/ragdoll';
-import { paint } from './stagePaint';
+import { stageLight } from './stageLight';
 
 /** Rings alive at once, and how long each one runs. */
 export const RIPPLES = 16;
@@ -18,10 +18,10 @@ export const waterUniforms = {
 let next = 0;
 
 /** The fighters stand on the sea itself on this stage. */
-export const onWater = (): boolean => paint.stage === 'ocean';
+export const onWater = (): boolean => stageLight.stage === 'ocean';
 
 export function ripple(x: number, z: number, strength: number): void {
-  waterUniforms.uRipples.value[next].set(x, z, paint.uniforms.uPaintTime.value, strength);
+  waterUniforms.uRipples.value[next].set(x, z, stageLight.uniforms.uTime.value, strength);
   next = (next + 1) % RIPPLES;
 }
 

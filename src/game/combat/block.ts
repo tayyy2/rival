@@ -95,7 +95,7 @@ export function applySuccessfulParry(att: Fighter, def: Fighter, comboWindow: nu
 
   att.attack = null;
   att.whiffRecovering = false;
-  att.staggerTimer = 2.15;
+  att.staggerTimer = 2.15 + (getTrait(def.fighterClass).trap ?? 0);
   att.posture = 0;
   att.hitFlash = 1.0;
 }
@@ -111,7 +111,7 @@ export function applyDeflection(att: Fighter, def: Fighter, atk: AttackDef): voi
 
   att.attack = null;
   att.whiffRecovering = false;
-  att.recoverTimer = atk.isHeavy ? 0.5 : 0.38;
+  att.recoverTimer = (atk.isHeavy ? 0.5 : 0.38) + (getTrait(def.fighterClass).trap ?? 0);
   att.posture = Math.max(6, att.posture - (atk.isHeavy ? 30 : 18));
   att.hitFlash = 0.5;
 }
@@ -126,11 +126,14 @@ export interface BlockOutcome {
 export function resolveGuardBlock(att: Fighter, def: Fighter, atk: AttackDef): BlockOutcome {
   const attProf = FIGHTER_PROFILES[att.fighterClass];
   const pressure = (getTrait(att.fighterClass).guardCrush ?? 1) * (getTrait(def.fighterClass).blockCost ?? 1);
-  const stamCost = (atk.isHeavy ? 28 : 14) * attProf.poiseMul * pressure;
+  // All blows of an ultimate together weigh as much as a heavy and a half
+  const share = atk.id === 'ultimate' ? 1.5 / (atk.multiHit?.length ?? 1) : 1;
+  const stamCost = (atk.isHeavy ? 28 : 14) * attProf.poiseMul * pressure * share;
   def.stamina = Math.max(0, def.stamina - stamCost);
   def.staminaDelay = 0.85;
-  def.posture = Math.max(0, def.posture - atk.poiseDamage * 0.55 * pressure);
+  def.posture = Math.max(0, def.posture - atk.poiseDamage * 0.55 * pressure * share);
   def.hitFlash = 0.45;
+  def.blockedTimer = 1.2;
 
   const guardBroken = atk.breaksGuard === true || def.stamina <= 0 || def.posture <= 0;
   if (guardBroken) {
@@ -143,5 +146,9 @@ export function resolveGuardBlock(att: Fighter, def: Fighter, atk: AttackDef): B
     def.hp = Math.max(1, def.hp - chipDamage);
     return { guardBroken: true, chipDamage, staminaCost: stamCost };
   }
-  return { guardBroken: false, chipDamage: 0, staminaCost: stamCost };
+  const { pierce } = getTrait(att.fighterClass);
+  if (!pierce) return { guardBroken: false, chipDamage: 0, staminaCost: stamCost };
+  const chipDamage = Math.round(atk.damage * DAMAGE_SCALE * attProf.damageMul * pierce);
+  def.hp = Math.max(1, def.hp - chipDamage);
+  return { guardBroken: false, chipDamage, staminaCost: stamCost };
 }

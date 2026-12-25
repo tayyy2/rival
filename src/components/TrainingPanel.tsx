@@ -199,9 +199,9 @@ export function TrainingPanel({ hud, training: t, onSetDummy, onToggleUltimate, 
       <div className="mt-1.5 border-t border-[#f4efe6]/10 pt-1.5">
         <div className="mb-0.5 text-[10px] font-semibold text-[#ede4d4]/55">Moves · {bindingLabel(hud.p1.binding)}</div>
         {moveList(hud.p1.binding).map((m) => (
-          <div key={m.name} className="flex justify-between gap-2 whitespace-nowrap text-[10px] leading-[1.45]">
+          <div key={m.name} className="flex justify-between gap-2 text-[10px] leading-[1.45]">
             <span className="text-[#ede4d4]/75">{m.name}</span>
-            <span className="font-semibold text-[#f4efe6]">{m.keys}</span>
+            <span className="text-right font-semibold text-[#f4efe6]">{m.keys}</span>
           </div>
         ))}
       </div>

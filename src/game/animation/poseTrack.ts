@@ -17,7 +17,7 @@ export interface PoseKey {
   d?: V3;
   /** Cutting edge. Left out, the edge follows the path of the blade. */
   e?: V3;
-  /** Direction and edge of the weapon in the left hand of a pair. For fists both `d` and `ld` are the thumb side. */
+  /** Direction and edge of the weapon in the left hand of a pair. For fists and punch daggers both `d` and `ld` are the thumb side. */
   ld?: V3;
   le?: V3;
   /** Left hand on the weapon: + towards the butt, - towards the tip, null = free hand at `l`. */
@@ -44,7 +44,7 @@ export interface PoseKey {
   /** Pelvis height and forward shift. */
   y?: number;
   z?: number;
-  /** How far the elbows lift out to the side, 0 = hanging, 1 = shoulder height. */
+  /** How far the elbows lift out to the side, 0 = hanging, 1 = shoulder height, 2 = swung round to the front. */
   er?: number;
   el?: number;
 }
@@ -52,10 +52,11 @@ export interface PoseKey {
 /** One foot travelling to a new spot (x, z relative to the hips) between two phases. */
 export type Step = [foot: Foot, from: number, to: number, x: number, z: number];
 
-/** Part that hits, if not the point or edge at the far end in the right hand. */
-export type Strike = 'right' | 'left' | 'both' | 'footL' | 'footR' | 'butt' | 'shield';
-/** Two fists or a weapon in each hand. */
-export type Pair = 'fists' | 'twin';
+/** Part that hits, if not the point or edge at the far end in the right hand. `arm` = the free left forearm. */
+export type Strike = 'right' | 'left' | 'both' | 'footL' | 'footR' | 'butt' | 'shield' | 'arm' | 'shoulder';
+/** Two fists, a weapon in each hand, or a dagger in each fist that carries on the line of the forearm. */
+export type Pair = 'fists' | 'twin' | 'punch';
+export const knuckled = (pair?: Pair) => pair === 'fists' || pair === 'punch';
 
 export interface Move {
   keys: PoseKey[];
@@ -355,6 +356,12 @@ export class PoseTrack {
   /** How far in front of the hips the weapon strikes at the moment of contact. */
   public readonly reach: number = 0;
   private followEnd = 0;
+  /** Moment the weapon is drawn back farthest, that pose, and the pose of the blow. */
+  private loaded = 0;
+  private coilPose: Pose | null = null;
+  private blowPose: Pose | null = null;
+  /** Clock of the pose over the clock of the game: quick to draw back, a breath of stillness, the blow, and a stop where it ends. */
+  private readonly clock: { t: number; at: number; slope: number }[] = [];
 
   constructor(move: Move, start: Pose, ready: Pose, stance: Stance, def: AttackDef | null, swing: Swing | null = null) {
     this.def = def;
@@ -384,7 +391,7 @@ export class PoseTrack {
       const from = move.clip ? 0 : 0.5;
       const to = move.clip ? 1.1 : 2.15;
       keys.forEach((k, i) => {
-        if (k.at < from || k.at >= to || swing?.pair === 'fists') return;
+        if (k.at < from || k.at >= to || knuckled(swing?.pair)) return;
         if (k.d && !k.e) this.alignEdgeToCut(i, k.at < 1 || move.clip === true, RIGHT);
         if (k.ld && !k.le) this.alignEdgeToCut(i, k.at < 1 || move.clip === true, LEFT);
       });
@@ -398,6 +405,8 @@ export class PoseTrack {
     if (def && swing && !move.clip) {
       this.reach = this.strikeAt(swing.contact) + this.drive(swing.contact) * DRIVE;
       this.followEnd = warp(this.seconds(1.85, false));
+      this.findLoadedPose();
+      this.setClock();
     }
     for (const spans of [this.feet.L, this.feet.R]) {
       const last = spans[spans.length - 1];
@@ -435,9 +444,13 @@ export class PoseTrack {
     const ahead = (x: number, z: number) => z * cos + x * sin;
     if (strike === 'footL') return ahead(_a[CH.KL], _a[CH.KL + 2]) * _a[CH.WL] + 0.08;
     if (strike === 'footR') return ahead(_a[CH.KR], _a[CH.KR + 2]) * _a[CH.WR] + 0.08;
-    if (strike === 'shield') return ahead(_a[CH.L], _a[CH.L + 2] + lean) + 0.06;
+    if (strike === 'shield' || strike === 'arm') return ahead(_a[CH.L], _a[CH.L + 2] + lean) + 0.06;
+    if (strike === 'shoulder') {
+      const turn = (_a[CH.TW] * Math.PI) / 180;
+      return ahead(-Math.cos(turn) * 0.22, Math.sin(turn) * 0.22 + lean) + 0.12;
+    }
     const { hand, d } = strike === 'left' ? LEFT : RIGHT;
-    if (pair === 'fists') return ahead(_a[hand], _a[hand + 2] + lean) + 0.1;
+    if (knuckled(pair)) return ahead(_a[hand], _a[hand + 2] + lean) + (pair === 'punch' ? blade : 0.1);
     const n = Math.hypot(_a[d], _a[d + 1], _a[d + 2]) || 1;
     const length = strike === 'butt' ? _a[CH.S] - butt : blade + _a[CH.S];
     return ahead(_a[hand] + (_a[d] / n) * length, _a[hand + 2] + lean + (_a[d + 2] / n) * length);
@@ -461,6 +474,65 @@ export class PoseTrack {
     for (let i = 0; i < this.times.length; i++) this.times[i] = warp(this.times[i]);
     this.buildSlopes();
     return warp;
+  }
+
+  private findLoadedPose(): void {
+    const { contact } = this.swing!;
+    const s = this.strikeOf(contact) === 'left' ? LEFT : RIGHT;
+    const blow = createPose();
+    const p = createPose();
+    this.samplePath(contact, blow);
+    let far = 0;
+    for (let t = contact - 0.06; t > this.def!.windup * 0.4; t -= 0.004) {
+      this.samplePath(t, p);
+      const hand = Math.hypot(p[s.hand] - blow[s.hand], p[s.hand + 1] - blow[s.hand + 1], p[s.hand + 2] - blow[s.hand + 2]);
+      const blade = Math.hypot(p[s.d] - blow[s.d], p[s.d + 1] - blow[s.d + 1], p[s.d + 2] - blow[s.d + 2]);
+      const away = hand + blade * 0.35 + Math.abs(p[CH.TW] - blow[CH.TW]) / 90;
+      if (away <= far * 1.02) continue;
+      far = away;
+      this.loaded = t;
+    }
+    this.samplePath(this.loaded, p);
+    this.coilPose = p;
+    this.blowPose = blow;
+  }
+
+  private setClock(): void {
+    const { mass, contact } = this.swing!;
+    const { duration, isHeavy } = this.def!;
+    const L = this.loaded;
+    const rest = Math.max(0, duration - this.followEnd);
+    const still = Math.min((contact - L) * 0.3, (isHeavy ? 0.075 : 0.04) + 0.045 * mass);
+    const stop = Math.min(rest * 0.3, (isHeavy ? 0.1 : 0.05) + 0.06 * mass);
+    const points: [number, number][] = [];
+    const marks: [number, number][] = [
+      [0, 0], [L * 0.85, L * 0.96], [L + still, L + (contact - L) * 0.15], [contact, contact],
+      [this.followEnd, this.followEnd], [this.followEnd + stop, this.followEnd + stop * 0.2], [duration, duration],
+    ];
+    for (const [t, at] of marks) {
+      const last = points[points.length - 1];
+      if (!last || (t > last[0] + 1e-3 && at >= last[1])) points.push([t, at]);
+    }
+    const pace = points.slice(1).map(([t, at], i) => (at - points[i][1]) / (t - points[i][0]));
+    points.forEach(([t, at], i) => {
+      const a = pace[i - 1] ?? pace[i];
+      const b = pace[i] ?? a;
+      this.clock.push({ t, at, slope: a + b > 0 ? (2 * a * b) / (a + b) : 0 });
+    });
+  }
+
+  private poseTime(t: number): number {
+    const { clock } = this;
+    const last = clock[clock.length - 1];
+    if (!last || t <= 0 || t >= last.t) return t;
+    let i = 0;
+    while (t >= clock[i + 1].t) i++;
+    const a = clock[i];
+    const b = clock[i + 1];
+    const h = b.t - a.t;
+    const u = (t - a.t) / h;
+    const v = 1 - u;
+    return a.at * v * v * (1 + 2 * u) + b.at * u * u * (3 - 2 * u) + a.slope * h * u * v * v - b.slope * h * u * u * v;
   }
 
   /** 0..1 how far the hips have been driven over the front foot. */
@@ -571,7 +643,8 @@ export class PoseTrack {
   }
 
   /** Hands, blade and torso at `t` seconds. */
-  public sample(t: number, out: Pose): void {
+  public sample(seconds: number, out: Pose): void {
+    const t = this.poseTime(seconds);
     const i = this.segment(t);
     const u = this.samplePath(t, out);
     if (this.swing && this.def) this.addWeight(t, out);
@@ -620,7 +693,7 @@ export class PoseTrack {
     this.samplePath(t - 0.012, _a);
     this.samplePath(t + 0.012, _b);
     const { hand, d } = swung;
-    const spin = pair === 'fists' ? 0 : Math.hypot(_b[d] - _a[d], _b[d + 1] - _a[d + 1], _b[d + 2] - _a[d + 2]) / 0.024;
+    const spin = knuckled(pair) ? 0 : Math.hypot(_b[d] - _a[d], _b[d + 1] - _a[d + 1], _b[d + 2] - _a[d + 2]) / 0.024;
     const pull = clamp(spin / 16, 0, 1) * mass;
     out[CH.SD] -= out[d] * 0.085 * pull;
     out[CH.LN] -= out[d + 2] * 0.05 * pull;
@@ -640,11 +713,25 @@ export class PoseTrack {
       add(CH.TW, 0.4, 9);
       add(CH.LN, 0.3, 0.05);
     }
+    // Drawn back farther than a drill would show it, so that the blow can be read and has a way to come
+    const { coilPose: coil, blowPose: blow, loaded } = this;
+    const back = coil && blow ? hump(t, loaded * 0.15, loaded * 0.9, loaded + (c - loaded) * 0.1, c - 0.02) : 0;
+    if (back > 0.001) {
+      const far = (def.isHeavy ? 0.24 : 0.16) + 0.1 * mass;
+      const add = (k: number, amount: number, max: number) => {
+        out[k] += clamp((coil![k] - blow![k]) * amount, -max, max) * back;
+      };
+      for (let k = 0; k < 3; k++) add(hand + k, far * 0.55, 0.09);
+      add(CH.TW, far, 16);
+      add(CH.LN, far, 0.06);
+      add(CH.SD, far, 0.04);
+    }
     if (!grounded) return;
+    const hard = def.isHeavy ? 1.5 : 1;
     // Sink and sit back into the rear leg, then drive up and over the front one
     const load = hump(t, 0, def.windup * 0.7, c - 0.15, c - 0.05);
-    out[CH.Z] += this.drive(t) * DRIVE - load * (0.05 + 0.06 * mass);
-    out[CH.Y] -= load * (0.015 + 0.02 * mass) + hump(t, c - 0.02, c + 0.05, c + 0.07, def.activeEnd + 0.14) * (0.015 + 0.03 * mass);
+    out[CH.Z] += this.drive(t) * DRIVE - load * (0.06 + 0.06 * mass) * hard;
+    out[CH.Y] -= load * (0.02 + 0.025 * mass) * hard + hump(t, c - 0.02, c + 0.045, c + 0.09, def.activeEnd + 0.2) * (0.028 + 0.035 * mass) * hard;
     // Comes up a little too far before the stance settles
     const end = (def.duration - t) / 0.2;
     if (end < 1) out[CH.Y] += Math.sin(clamp(end, 0, 1) * Math.PI) * (0.012 + 0.012 * mass);
@@ -675,7 +762,7 @@ export class PoseTrack {
         const dist = Math.hypot(s.x - x, s.z - z0);
         out[0] = x + (s.x - x) * w;
         out[2] = z0 + (s.z - z0) * w;
-        out[1] = Math.sin(u * Math.PI) * Math.min(0.13, 0.03 + dist * 0.12);
+        out[1] = Math.sin(u * Math.PI) * (this.def?.isHeavy ? Math.min(0.2, 0.04 + dist * 0.2) : Math.min(0.15, 0.03 + dist * 0.15));
         return;
       }
       x = s.x;

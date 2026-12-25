@@ -1,0 +1,9 @@
+// node trees.cjs <stage>... : float picture from trees.ts -> trees_<stage>.webp, colours squeezed like the panorama and spread under the edges of the leaves
+const fs=require('fs');const sharp=require(process.env.NM+'/sharp');const RAW=process.env.RAW,OUT=process.env.OUT;const W=3072,H=1536;
+const enc=x=>{const l=x/(1+x);return Math.round(255*(l<=.0031308?l*12.92:1.055*Math.pow(l,1/2.4)-.055))};
+(async()=>{for(const id of process.argv.slice(2)){const b=fs.readFileSync(RAW+'/trees_'+id+'.raw');const f=new Float32Array(b.buffer,b.byteOffset,W*H*4);
+ // fill empty pixels from coarser and coarser averages
+ let lv=[{w:W,h:H,d:f}];while(lv[lv.length-1].w>4&&lv[lv.length-1].h>2){const p=lv[lv.length-1];const w=p.w>>1,h=p.h>>1,d=new Float32Array(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++){let s=[0,0,0,0];for(const [u,v] of [[0,0],[1,0],[0,1],[1,1]]){const i=((y*2+v)*p.w+x*2+u)*4;const a=p.d[i+3];s[0]+=p.d[i]*a;s[1]+=p.d[i+1]*a;s[2]+=p.d[i+2]*a;s[3]+=a}const i=(y*w+x)*4;if(s[3]>0){d[i]=s[0]/s[3];d[i+1]=s[1]/s[3];d[i+2]=s[2]/s[3];d[i+3]=Math.min(1,s[3])}}lv.push({w,h,d})}
+ const o=Buffer.alloc(W*H*4);for(let y=0;y<H;y++)for(let x=0;x<W;x++){let c=[0,0,0],k=1;const near=[];for(const [l,m] of lv.entries()){const i=((Math.min(m.h-1,y>>l))*m.w+Math.min(m.w-1,x>>l))*4;const a=m.d[i+3];if(a>0){for(let j=0;j<3;j++)c[j]+=m.d[i+j]*a*k;k*=1-a;if(k<.02)break}}const g=1/(1-k||1);const t=((H-1-y)*W+x)*4;for(let j=0;j<3;j++)o[t+j]=enc(c[j]*g);o[t+3]=Math.round(255*Math.min(1,f[(y*W+x)*4+3]))}
+ const r=await sharp(o,{raw:{width:W,height:H,channels:4}}).webp({quality:82,alphaQuality:85,effort:5,smartSubsample:true}).toFile(OUT+'/trees_'+id+'.webp');console.log(id,(r.size/1e6).toFixed(2),'MB');
+ if(process.env.PREVIEW)await sharp(OUT+'/trees_'+id+'.webp').resize(1536).flatten({background:'#8fa6bb'}).jpeg({quality:88}).toFile(process.env.PREVIEW+'/trees_'+id+'.jpg')}})();

@@ -1,3 +1,4 @@
+import type { Ablaze } from '../combat/fire';
 import { FLASH } from '../combat/movement';
 import { Reaction, createReaction } from '../combat/reaction';
 import { getTrait } from '../combat/traits';
@@ -30,14 +31,16 @@ export interface Fighter {
   airAttackUsed: boolean;
   /** Jumps left before landing. */
   airJumps: number;
-  /** Falling slowly on open wings after an air jump. */
+  /** Coming down softly after an air jump. */
   gliding: boolean;
-  /** Seconds of burning left, and the health it still takes. */
-  burnTimer: number;
-  burnRate: number;
-  burnDebt: number;
-  /** Swing that has already set the ground alight. */
-  scorched: AttackDef | null;
+  /** Seconds of bleeding left, health lost per second, and what a wound or broken ground has not yet taken. */
+  bleedTimer: number;
+  bleedRate: number;
+  hurtDebt: number;
+  /** Seconds left with a hurt leg. */
+  hobbleTimer: number;
+  /** Swing that has already broken the ground. */
+  brokeGround: AttackDef | null;
   landTimer: number;
   yaw: number;
   hp: number;
@@ -54,6 +57,7 @@ export interface Fighter {
   scale: number;
   ragdoll: ActiveRagdoll;
   rig: StickmanVisualRig;
+  ablaze: Ablaze;
   hitFlash: number;
   guardFactor: number;
   parryWindow: number;
@@ -91,6 +95,8 @@ export interface Fighter {
   juggled: boolean;
   /** Runs after jumping over a strike; an air attack in that time hits harder. */
   leaptTimer: number;
+  /** Runs after stopping a blow with the guard. */
+  blockedTimer: number;
   /** 'held' is the victim's side of a throw, the rest are the thrower's. */
   throwState: 'reach' | 'hold' | 'release' | 'miss' | 'held' | null;
   throwTime: number;
@@ -118,6 +124,8 @@ export interface Fighter {
   // Where an ultimate was aimed when it began, so it can be dodged
   ultAimX: number;
   ultAimZ: number;
+  /** What is left of its reach after the way already run. */
+  ultReach: number;
   ultYaw: number;
   // AI brain state
   aiDecisionTimer: number;
@@ -184,10 +192,11 @@ export function createFighter(
     airAttackUsed: false,
     airJumps: getTrait(fighterClass).airJumps ?? 0,
     gliding: false,
-    burnTimer: 0,
-    burnRate: 0,
-    burnDebt: 0,
-    scorched: null,
+    bleedTimer: 0,
+    bleedRate: 0,
+    hurtDebt: 0,
+    brokeGround: null,
+    hobbleTimer: 0,
     landTimer: 0,
     yaw: startYaw,
     hp: profile.maxHp,
@@ -204,6 +213,7 @@ export function createFighter(
     scale: profile.scale,
     ragdoll,
     rig,
+    ablaze: { left: 0, rate: 0, debt: 0 },
     hitFlash: 0,
     guardFactor: 0,
     parryWindow: 0,
@@ -235,6 +245,7 @@ export function createFighter(
     reaction: createReaction(),
     juggled: false,
     leaptTimer: 0,
+    blockedTimer: 0,
     throwState: null,
     throwTime: 0,
     throwBreak: false,
@@ -257,6 +268,7 @@ export function createFighter(
     lastMoveName: '',
     ultAimX: 0,
     ultAimZ: 0,
+    ultReach: 0,
     ultYaw: startYaw,
     aiDecisionTimer: 0.3,
     aiStrafeDir: slot === 0 ? 1 : -1,
@@ -281,8 +293,9 @@ export function resetFighterForRound(f: Fighter, startX: number, startYaw: numbe
   f.airAttackUsed = false;
   f.airJumps = getTrait(f.fighterClass).airJumps ?? 0;
   f.gliding = false;
-  f.burnTimer = 0;
-  f.burnDebt = 0;
+  f.bleedTimer = 0;
+  f.hurtDebt = 0;
+  f.hobbleTimer = 0;
   f.landTimer = 0;
   f.blinkTimer = 0;
   f.blinkCooldown = 0;
@@ -299,6 +312,7 @@ export function resetFighterForRound(f: Fighter, startX: number, startYaw: numbe
   f.exhaustedTimer = 0;
   f.posture = f.maxPosture;
   f.dead = false;
+  f.ablaze.left = f.ablaze.debt = 0;
   f.victory = false;
   f.attack = null;
   f.attackTime = 0;
@@ -322,6 +336,7 @@ export function resetFighterForRound(f: Fighter, startX: number, startYaw: numbe
   f.reaction.kind = 'none';
   f.juggled = false;
   f.leaptTimer = 0;
+  f.blockedTimer = 0;
   f.throwState = null;
   f.throwTime = 0;
   f.throwBreak = false;

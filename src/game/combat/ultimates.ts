@@ -1,4 +1,4 @@
-import { AttackDef, FighterClass, God } from '../types';
+import { AttackDef, FighterClass, God, Newcomer } from '../types';
 import { Fighter } from '../entities/player';
 import { groundFighter } from './movement';
 
@@ -14,71 +14,134 @@ export interface UltimateMotion {
   area: Area;
   /** What each blow sounds like. */
   beats: ('cut' | 'slam' | 'strike')[];
-  /** Run at the marked spot between two moments, at most `max` metres and up to `gap` short of it (or past it). */
-  run?: { from: number; to: number; max: number; gap: number };
+  /**
+   * Run at the rival between two moments, at most `max` metres and up to `gap` short of them (or past them).
+   * For arcs and lanes, whoever stood further off than `reach` when it began is not run down.
+   */
+  run?: { from: number; to: number; max: number; gap: number; reach?: number; /** Keeps that close to the spot until this moment. */ stay?: number };
   /** Height of the feet: [seconds, metres], starting and ending on the ground. */
   rise?: [number, number][];
-  /** Speed at which all but the last blow throw the rival up; 2.4 without it. */
+  /** Speed at which all but the last blow throw the rival up; 2.4 without it, and with 0 the rival stays on their feet. */
   lift?: number;
+  /** How fast those blows tip them over, radians per second; 3.4 without it. */
+  topple?: number;
   /** Blows that stay near the floor, so a jump clears them. */
   low?: number[];
   /** Blows of an arc that come straight down, so a step aside clears them. */
   narrow?: number[];
-  /** Out of sight between these moments. */
-  hidden?: [number, number];
+  /** Wheels round to face the rival again between these moments, after running past them. */
+  turn?: [from: number, to: number];
 }
 
-const HERO_MOTIONS: Record<Exclude<FighterClass, God>, UltimateMotion> = {
-  ronin: { area: { kind: 'mark', radius: 2.5 }, beats: ['cut', 'cut'], run: { from: 0.5, to: 0.6, max: 9.5, gap: -2.3 } },
-  warden: { area: { kind: 'mark', radius: 2.7 }, beats: ['strike', 'strike', 'strike', 'slam'] },
+const HERO_MOTIONS: Record<Exclude<FighterClass, God | Newcomer>, UltimateMotion> = {
+  ronin: { area: { kind: 'mark', radius: 2.5 }, beats: ['cut', 'cut'], run: { from: 0.42, to: 0.6, max: 10.8, gap: -1.3 }, turn: [0.64, 0.86] },
+  warden: { area: { kind: 'mark', radius: 2.7 }, beats: ['strike', 'strike', 'strike', 'slam'], run: { from: 0.18, to: 0.5, max: 7.4, gap: 1.8 } },
   breaker: {
     area: { kind: 'lane', half: 1.9 }, beats: ['slam', 'slam'], low: [0, 1],
-    run: { from: 0.34, to: 0.66, max: 2.4, gap: 2.2 }, rise: [[0.24, 0], [0.48, 1.7], [0.57, 1.55], [0.67, 0]],
+    run: { from: 0.2, to: 0.66, max: 7.4, gap: 2, reach: 9.6 }, rise: [[0.26, 0], [0.48, 0.85], [0.57, 0.75], [0.67, 0]],
   },
-  vanguard: { area: { kind: 'arc' }, beats: ['cut', 'slam'], low: [0], narrow: [1], run: { from: 0.36, to: 0.6, max: 2.4, gap: 2.6 } },
-  shinobi: { area: { kind: 'mark', radius: 2.5 }, beats: ['cut', 'cut', 'cut', 'cut'], run: { from: 0.5, to: 0.8, max: 9.5, gap: -1.5 }, hidden: [0.24, 0.84] },
-  valiant: { area: { kind: 'lane', half: 1.5 }, beats: ['slam', 'slam'] },
-  kensai: { area: { kind: 'arc' }, beats: ['cut', 'cut', 'cut'], run: { from: 0.34, to: 0.9, max: 2.6, gap: 2.4 } },
-  executioner: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'slam'] },
-  monk: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'strike', 'strike', 'slam'] },
+  vanguard: { area: { kind: 'arc' }, beats: ['cut', 'slam'], low: [0], narrow: [1], run: { from: 0.22, to: 0.6, max: 6.8, gap: 2.2, reach: 9 } },
+  shinobi: { area: { kind: 'mark', radius: 2.5 }, beats: ['cut', 'cut', 'cut', 'cut'], run: { from: 0.26, to: 0.54, max: 9, gap: -1.2 }, turn: [0.5, 0.62] },
+  valiant: { area: { kind: 'lane', half: 1.5 }, beats: ['slam', 'slam'], run: { from: 0.22, to: 0.62, max: 6.3, gap: 1.9, reach: 8.2 } },
+  kensai: { area: { kind: 'arc' }, beats: ['cut', 'cut', 'cut'], run: { from: 0.2, to: 0.48, max: 8, gap: 2, reach: 10 } },
+  executioner: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'slam'], run: { from: 0.2, to: 0.56, max: 6.5, gap: 1.5 } },
+  monk: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'strike', 'strike', 'slam'], run: { from: 0.18, to: 0.48, max: 7.6, gap: 1.8 } },
   dragoon: {
-    area: { kind: 'mark', radius: 2.6 }, beats: ['slam', 'slam'],
-    run: { from: 0.52, to: 0.7, max: 8, gap: 0.9 }, rise: [[0.14, 0], [0.4, 2.7], [0.54, 2.9], [0.7, 0]],
+    area: { kind: 'mark', radius: 2.6 }, beats: ['slam', 'cut'],
+    run: { from: 0.18, to: 0.7, max: 7.4, gap: 1 }, rise: [[0.3, 0], [0.52, 1.2], [0.7, 0]],
   },
-  valkyrie: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'slam'], rise: [[0.12, 0], [0.42, 2], [0.95, 2.1], [1.24, 0]] },
-  asura: { area: { kind: 'mark', radius: 2.4 }, beats: ['strike', 'strike', 'strike', 'strike', 'slam'], run: { from: 0.32, to: 0.48, max: 6.5, gap: 1.5 } },
-  reaper: { area: { kind: 'arc' }, beats: ['cut', 'cut'], low: [0], run: { from: 0.34, to: 0.56, max: 2, gap: 2.2 } },
-  berserker: { area: { kind: 'lane', half: 1.7 }, beats: ['slam', 'slam'], low: [0], run: { from: 0.44, to: 0.62, max: 1.8, gap: 2 } },
-  anubis: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'strike', 'strike', 'slam'] },
+  valkyrie: {
+    area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'slam'],
+    run: { from: 0.16, to: 0.62, max: 7.4, gap: 1.6 }, rise: [[0.32, 0], [0.48, 0.8], [0.65, 0], [0.8, 0], [0.92, 0.55], [1.01, 0]],
+  },
+  asura: { area: { kind: 'mark', radius: 2.4 }, beats: ['strike', 'strike', 'strike', 'strike', 'slam'], run: { from: 0.2, to: 0.48, max: 7.8, gap: 1.1 } },
+  reaper: { area: { kind: 'arc' }, beats: ['cut', 'cut'], low: [0], run: { from: 0.2, to: 0.54, max: 7, gap: 1.9, reach: 8.9 } },
+  berserker: { area: { kind: 'lane', half: 1.7 }, beats: ['slam', 'cut'], low: [0], run: { from: 0.24, to: 0.62, max: 7.6, gap: 1.4, reach: 9 } },
+  anubis: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'strike', 'strike', 'slam'], run: { from: 0.18, to: 0.48, max: 7.7, gap: 1.5 } },
 };
 
 export const ULTIMATE_MOTIONS: Record<FighterClass, UltimateMotion> = {
   ...HERO_MOTIONS,
-  poseidon: { area: { kind: 'mark', radius: 2.7 }, beats: ['strike', 'strike', 'slam'] },
-  surtr: { area: { kind: 'lane', half: 1.7 }, beats: ['slam', 'slam'] },
-  raijin: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'strike', 'strike', 'strike', 'slam'] },
+  poseidon: { area: { kind: 'mark', radius: 2.7 }, beats: ['strike', 'strike', 'slam'], run: { from: 0.18, to: 0.54, max: 7.4, gap: 2.1 } },
+  surtr: { area: { kind: 'lane', half: 1.7 }, beats: ['slam', 'slam'], run: { from: 0.22, to: 0.62, max: 6.3, gap: 1.9, reach: 8.2 } },
+  raijin: { area: { kind: 'mark', radius: 2.6 }, beats: ['strike', 'strike', 'strike', 'strike', 'slam'], run: { from: 0.18, to: 0.47, max: 8, gap: 1.2 } },
   fujin: {
-    area: { kind: 'mark', radius: 2.5 }, beats: ['strike', 'strike', 'cut', 'cut'], lift: 5.2,
-    run: { from: 0.74, to: 0.94, max: 7, gap: 1.2 }, rise: [[0.72, 0], [0.92, 1.15], [1.04, 1.1], [1.16, 0]],
+    area: { kind: 'mark', radius: 2.5 }, beats: ['strike', 'strike', 'cut', 'cut'],
+    run: { from: 0.14, to: 0.43, max: 8, gap: 1 }, rise: [[0.8, 0], [0.96, 0.4], [1.04, 0.4], [1.14, 0]],
   },
-  gaia: { area: { kind: 'lane', half: 1.9 }, beats: ['slam', 'slam', 'slam'], low: [0], lift: 4.6 },
+  gaia: { area: { kind: 'lane', half: 1.9 }, beats: ['slam', 'slam', 'slam'], low: [0], run: { from: 0.22, to: 0.58, max: 6.3, gap: 1.8, reach: 8 } },
+  krabi: { area: { kind: 'mark', radius: 2.4 }, lift: 1.2, topple: 0.5, beats: ['cut', 'cut', 'cut', 'cut', 'cut'], run: { from: 0.3, to: 0.47, max: 6.2, gap: 1.35 } },
+  nakmuay: { area: { kind: 'mark', radius: 2.4 }, lift: 1.2, topple: 0.5, beats: ['strike', 'strike', 'strike', 'strike', 'strike'], run: { from: 0.3, to: 0.47, max: 6.2, gap: 1.3 } },
+  fencer: { area: { kind: 'mark', radius: 2.4 }, lift: 1.2, topple: 0.5, beats: ['strike', 'strike', 'strike', 'strike', 'strike'], run: { from: 0.3, to: 0.47, max: 6.2, gap: 1.7 } },
+  corsair: { area: { kind: 'mark', radius: 2.4 }, lift: 1.2, topple: 0.5, beats: ['cut', 'strike', 'strike', 'cut'], run: { from: 0.3, to: 0.47, max: 6.2, gap: 1.4 } },
+  gladiator: { area: { kind: 'mark', radius: 2.4 }, lift: 1.2, topple: 0.5, beats: ['strike', 'strike', 'cut', 'strike'], run: { from: 0.3, to: 0.47, max: 6.2, gap: 1.35 }, rise: [[0.9, 0], [1.03, 0.42], [1.14, 0]] },
+  jaguar: {
+    area: { kind: 'mark', radius: 2.5 }, beats: ['cut', 'cut', 'slam'], low: [0], lift: 1.6,
+    run: { from: 0.32, to: 0.5, max: 6.4, gap: 1.6 }, rise: [[0.78, 0], [0.92, 0.75], [0.97, 0.72], [1.05, 0]],
+  },
+  blaze: { area: { kind: 'mark', radius: 2.4 }, beats: ['strike', 'strike', 'strike', 'strike', 'strike', 'slam'], lift: 0, run: { from: 0.28, to: 0.45, max: 6.5, gap: 0.7, stay: 1.26 }, rise: [[1.2, 0], [1.4, 0.34], [1.58, 0]] },
+  impi: { area: { kind: 'mark', radius: 2.7 }, beats: ['strike', 'strike', 'strike', 'slam'], lift: 1.7, run: { from: 0.34, to: 0.6, max: 7.6, gap: 1.8 } },
+  crusader: { area: { kind: 'mark', radius: 2.4 }, beats: ['strike', 'slam', 'slam'], lift: 1.6, run: { from: 0.3, to: 0.52, max: 6, gap: 1.2 } },
+  ryukyu: { area: { kind: 'mark', radius: 2.3 }, beats: ['strike', 'strike', 'strike', 'strike', 'slam'], lift: 1.3, run: { from: 0.28, to: 0.48, max: 6.4, gap: 1.15 } },
+  rajput: { area: { kind: 'mark', radius: 2.4 }, beats: ['strike', 'cut', 'cut', 'slam'], lift: 1.6, run: { from: 0.28, to: 0.5, max: 7.2, gap: 1.25 } },
 };
 
 /** Marks where the rival stands now, or the furthest point in reach on the way there. */
 export function markUltimate(f: Fighter, opp: Fighter): void {
-  if (ULTIMATE_MOTIONS[f.fighterClass].area.kind !== 'mark') return;
+  const { area, run } = ULTIMATE_MOTIONS[f.fighterClass];
   const dist = Math.hypot(opp.x - f.x, opp.z - f.z);
-  const k = Math.min(1, f.attack!.range / Math.max(dist, 0.01));
+  // Out of reach of an arc or a lane it is fought on the spot
+  const k = area.kind === 'mark' ? (dist < f.ultReach + area.radius ? 1 : f.ultReach / dist) : dist > (run?.reach ?? Infinity) ? 0 : 1;
   f.ultAimX = f.x + (opp.x - f.x) * k;
   f.ultAimZ = f.z + (opp.z - f.z) * k;
+}
+
+/** The marked spot and the direction keep after the rival at these speeds (metres and radians per second): faster than anyone runs. */
+const LOCK = { speed: 9.5, turn: 5 } as const;
+/** Share of their speed that is left to the rival until the last blow has fallen. */
+const DRAG = 0.55;
+
+function lastBlow(atk: AttackDef): number {
+  return atk.multiHit?.[atk.multiHit.length - 1] ?? atk.activeEnd;
+}
+
+/** Keeps an ultimate on its target up to the last blow. Rolls and blinks still work, blow by blow. */
+export function trackUltimate(f: Fighter, opp: Fighter, dt: number): void {
+  if (opp.dead || f.attackTime >= lastBlow(f.attack!)) return;
+  const { ultAimX, ultAimZ } = f;
+  f.ultReach -= Math.hypot(f.vx, f.vz) * dt;
+  if (Math.hypot(ultAimX - f.x, ultAimZ - f.z) > 0.01) {
+    markUltimate(f, opp);
+    const wayX = f.ultAimX - ultAimX;
+    const wayZ = f.ultAimZ - ultAimZ;
+    const k = Math.min(1, (LOCK.speed * dt) / Math.max(Math.hypot(wayX, wayZ), 0.0001));
+    f.ultAimX = ultAimX + wayX * k;
+    f.ultAimZ = ultAimZ + wayZ * k;
+  }
+
+  const dx = opp.x - f.x;
+  const dz = opp.z - f.z;
+  const off = Math.atan2(dx, dz) - f.ultYaw;
+  const turn = Math.atan2(Math.sin(off), Math.cos(off));
+  // Whoever has run past the rival does not spin round
+  if (Math.hypot(dx, dz) < 1.2 || Math.abs(turn) > Math.PI / 2) return;
+  const step = Math.max(-LOCK.turn * dt, Math.min(LOCK.turn * dt, turn));
+  f.ultYaw += step;
+  f.yaw += step;
+}
+
+/** How fast a fighter can move while the other one's ultimate is after them. */
+export function ultimateDrag(opp: Fighter): number {
+  return opp.attack?.id === 'ultimate' && opp.attackTime < lastBlow(opp.attack) ? DRAG : 1;
 }
 
 /** Speed that covers what is left of the run in the time that is left for it. */
 export function runSpeed(f: Fighter, dt: number): number {
   const { run } = ULTIMATE_MOTIONS[f.fighterClass];
   const t = f.attackTime;
-  if (!run || t <= run.from || t - dt >= run.to) return 0;
+  if (!run || t <= run.from || t - dt >= (run.stay ?? run.to)) return 0;
   const ahead = (f.ultAimX - f.x) * Math.sin(f.ultYaw) + (f.ultAimZ - f.z) * Math.cos(f.ultYaw) - run.gap;
+  if (t - dt >= run.to) return Math.min(Math.max(0, ahead) * 14, 4.5);
   const left = Math.max(run.to - t + dt, dt);
   return Math.min(Math.max(0, ahead) / left, run.max / (run.to - run.from));
 }
@@ -140,7 +203,10 @@ export function checkUltimateHit(att: Fighter, def: Fighter, atk: AttackDef, blo
   return { hit: Math.hypot(dx, dz) < area.radius + body, nx: nx / n, nz: nz / n };
 }
 
-export function isHidden(f: Fighter): boolean {
-  const { hidden } = ULTIMATE_MOTIONS[f.fighterClass];
-  return hidden !== undefined && f.attack?.id === 'ultimate' && f.attackTime > hidden[0] && f.attackTime < hidden[1];
+/** Brings the body round to the marked spot once the run has gone past it; the direction of the run stays. */
+export function wheelRound(f: Fighter, dt: number): void {
+  const { turn } = ULTIMATE_MOTIONS[f.fighterClass];
+  if (!turn || f.attackTime < turn[0] || f.attackTime - dt >= turn[1]) return;
+  const off = Math.atan2(f.ultAimX - f.x, f.ultAimZ - f.z) - f.yaw;
+  f.yaw += Math.atan2(Math.sin(off), Math.cos(off)) * Math.min(1, dt / Math.max(turn[1] - f.attackTime + dt, dt));
 }

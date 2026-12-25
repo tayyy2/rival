@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { createSlashMaterial } from './vfxShaders';
 
 /** Frames remembered, and sections drawn between two of them so that fast swings stay round. */
-const FRAMES = 11;
+const FRAMES = 10;
 const STEPS = 4;
 const SECTIONS = (FRAMES - 1) * STEPS + 1;
 
@@ -18,7 +18,7 @@ function curve(out: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, c: THREE.
     .addScaledVector(d, 0.5 * t3 - 0.5 * t2);
 }
 
-/** Streak that follows the outer part of a blade, or a fist or foot: a bright cutting edge that frays as it ages. */
+/** Streak of air behind the end of a blade, or a fist or foot: a fine edge that frays as it ages. */
 export class SwingTrail {
   public readonly mesh: THREE.Mesh;
   private readonly geometry = new THREE.BufferGeometry();
@@ -50,7 +50,7 @@ export class SwingTrail {
       this.material.uniforms.uColor.value.setHex(colorHex);
       this.alpha = Math.min(strength, this.alpha + 0.4 * strength);
     } else {
-      this.alpha = Math.max(0, this.alpha - 0.1);
+      this.alpha = Math.max(0, this.alpha - 0.2);
     }
   }
 

@@ -18,7 +18,7 @@ export const BLINK = {
   cooldown: 0.55,
 } as const;
 
-/** The way out of a beating: vanish from hitstun, a hold or the floor. */
+/** The way out of a beating: a dash out of hitstun, a hold or the floor. */
 export const FLASH = {
   charges: 3,
   /** Seconds for one charge to come back. */
@@ -36,7 +36,7 @@ export const SPRINT = {
 } as const;
 
 const DIVE_SPEED = 17;
-/** Share of gravity left while gliding on open wings, and the fastest glide down. */
+/** Share of gravity left on the way to a light landing, and the fastest fall. */
 const GLIDE = { gravity: 0.42, sink: 3.1 } as const;
 
 /** On the ground, or with a jump left in the air. */

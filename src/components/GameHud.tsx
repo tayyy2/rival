@@ -534,9 +534,9 @@ export function GameHud({
         }}
       />
 
-      {/* World-projected subtle P1/P2 head markers */}
+      {/* Over the head only while a riposte is open; the user wants no P1/P2 tags there */}
       {[hud.p1, hud.p2].map((f) =>
-        f.screenVisible && hud.phase === 'fighting' ? (
+        f.staggered && f.screenVisible && hud.phase === 'fighting' ? (
           <div
             key={f.id}
             className="pointer-events-none fixed -translate-x-1/2 -translate-y-full text-center"
@@ -544,9 +544,9 @@ export function GameHud({
           >
             <div
               className="rounded bg-[#171311]/72 px-1.5 text-[11px] font-bold tracking-wider"
-              style={{ color: f.staggered ? '#ffd166' : f.accentHex }}
+              style={{ color: '#ffd166' }}
             >
-              {f.staggered ? 'RIPOSTE!' : f.label}
+              RIPOSTE!
             </div>
           </div>
         ) : null
@@ -588,13 +588,13 @@ export function GameHud({
       <div className="fixed inset-x-4 top-4 flex items-start justify-center gap-3 md:inset-x-8 md:gap-5">
         {renderFighterBar(hud.p1, 'left')}
 
-        {/* Round Timer Core */}
+        {/* Rounds have no time limit */}
         <div className="flex w-[76px] shrink-0 flex-col items-center rounded-lg border border-[#d9a552]/40 bg-[#171311]/90 py-1.5 text-center">
           <span className="text-[10px] font-semibold tracking-wider text-[#e6c47f]">
             {hud.training ? 'Training' : `R${hud.roundNumber}`}
           </span>
           <span className="font-display tabular-nums text-3xl font-extrabold leading-none text-[#f8f0df]">
-            {hud.training ? '∞' : hud.roundTimer}
+            ∞
           </span>
         </div>
 

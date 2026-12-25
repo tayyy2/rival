@@ -15,13 +15,12 @@ import {
   HudSnapshot,
   InputBinding,
   MatchStats,
-  STAGE_CONFIGS,
   StageId,
 } from '../types';
 import { BLOCK_HIT_TIME, react, reactToStrike, reactionProgress, tryGetUp } from '../combat/reaction';
 import { ArenaTextures, createArenaTextures } from '../rendering/textures';
 import { ArenaBuild, buildArena } from '../maps/arena';
-import { drawUnseen, uploadTextures } from '../rendering/warmUp';
+import { drawUnseen, unless, uploadTextures } from '../rendering/warmUp';
 import { CinematicPipeline } from '../rendering/cinematicPipeline';
 import { StageEnvironment } from '../rendering/stageEnvironment';
 import { BONE } from '../physics/ragdoll';
@@ -38,16 +37,16 @@ import { CombatAudio } from '../audio/combatAudio';
 import { CombatEffects } from '../rendering/effects';
 import { UltimateVfxSystem } from '../rendering/ultimateVfx';
 import { onWater, Wading } from '../rendering/waterSurface';
-import { ELEMENT_OF, ElementVfx } from '../rendering/elementVfx';
+import { FistFire } from '../rendering/fistFire';
 import { showBlink } from '../rendering/blinkShow';
-import { BLINKS, blinkTravel } from '../animation/blinks';
+import { blinkTravel } from '../animation/blinks';
 import { CinematicDirector, FINISHER_CAPTIONS, SlowMotionSmoother } from '../rendering/finisher';
 import { FighterInput, LocalInputRouter } from '../input';
 import { Fighter, createFighter, resetFighterForRound } from '../entities/player';
 import { computeEnemyAiInput } from '../entities/enemy';
 import { StaminaCallbacks, spendStamina, tickStaminaAndPosture } from '../combat/stamina';
 import {
-  CHARGE, canFeintCancel, comboHitstun, contactTime, executeFeint, heavyFor, initiateAttack, releaseCharge, startCharge, updateWhiffState,
+  CHARGE, TRACKING, canFeintCancel, comboHitstun, contactTime, executeFeint, heavyFor, initiateAttack, releaseCharge, startCharge, updateWhiffState,
 } from '../combat/attack';
 import {
   PERFECT_PARRY_TIME,
@@ -76,11 +75,12 @@ import {
   tickBlinkCharges,
   wantsBlink,
 } from '../combat/movement';
-import { ULTIMATE_MOTIONS, checkUltimateHit, followRise, isHidden, markUltimate, runSpeed } from '../combat/ultimates';
+import { ULTIMATE_MOTIONS, checkUltimateHit, followRise, markUltimate, runSpeed, trackUltimate, ultimateDrag, wheelRound } from '../combat/ultimates';
 import { DAMAGE_SCALE, applyBladeClash, calculateHitDamage } from '../combat/damage';
 import { addFocus } from '../combat/focus';
+import { setAblaze, tickAblaze } from '../combat/fire';
 import { THROW, clearGrapple, startThrow, tickThrow } from '../combat/grapple';
-import { getTrait } from '../combat/traits';
+import { comboTempo, getTrait } from '../combat/traits';
 import { getWeaponSpec } from '../weapons/definitions';
 import { GameLoop } from './gameLoop';
 import { DUMMY_BEHAVIOURS, TrainingSession } from './training';
@@ -97,10 +97,16 @@ const _move = new THREE.Vector2();
 const CONTACT_GAP = 0.1;
 /** Character select: camera distance, half the gap between the fighters, and how far they turn to each other. */
 const MENU = { distance: 6.2, apart: 1.45, turn: 0.45 } as const;
-/** Seconds a fighter keeps burning. */
-const BURN_TIME = 3;
-/** Burning ground left by the fire god. */
-const SCORCH = { life: 2.6, radius: 1.25, max: 4 } as const;
+/** Seconds a wound keeps bleeding. */
+const BLEED_TIME = 3;
+/** Chips of hot metal, for every hit, block and parry. */
+const STEEL_SPARK = 0xffc583;
+const BLOOD = 0x5a0a0c;
+/** Speed left with a hurt leg. */
+const HOBBLED = 0.67;
+/** Broken ground left by the heavy swings of the smith. */
+const GROUND_MARK = 0xd8c4a0;
+const RUBBLE = { life: 2.6, radius: 1.25, max: 4 } as const;
 const _camDesired = new THREE.Vector3();
 const _camLook = new THREE.Vector3();
 
@@ -139,7 +145,7 @@ const BASE_FOV = 42;
 // Radians per second; faster turns make people motion sick
 const DUEL_TURN_MAX = 0.55;
 const CHASE_TURN_MAX = 1.1;
-const HITSTOP_RATE = 1.7;
+const HITSTOP_RATE = 1.1;
 const SHAKE_SCALE = 0.05;
 const FOV_PUNCH_SCALE = 0.22;
 
@@ -162,14 +168,15 @@ export class StrikeboundEngine {
   private textures: ArenaTextures;
   private arena: ArenaBuild;
   private effects: CombatEffects;
+  private readonly fistFire = new FistFire();
   private ultimateVfx: UltimateVfxSystem;
-  private elements: ElementVfx;
   private director: CinematicDirector;
   private readonly smoother = new SlowMotionSmoother();
   private audio = new CombatAudio();
   /** Whether the current swing of each fighter has been heard. */
   private readonly wading = new Wading();
   private readonly swingHeard: [boolean, boolean] = [true, true];
+  private readonly stamped: [boolean, boolean] = [true, true];
   private input = new LocalInputRouter();
   private loop: GameLoop;
 
@@ -196,12 +203,11 @@ export class StrikeboundEngine {
 
   // Round State
   private roundNumber = 1;
-  private roundTimer = 120;
   private phaseTimer = 0;
   private timeScale = 1.0;
   private hitstopTimer = 0;
   private shakeMag = 0;
-  private readonly scorches: { owner: number; x: number; z: number; life: number; damage: number; spark: number }[] = [];
+  private readonly rubble: { owner: number; x: number; z: number; life: number; damage: number }[] = [];
   private fovPunch = 0;
   private currentFov = BASE_FOV;
   private bannerText = '';
@@ -272,13 +278,13 @@ export class StrikeboundEngine {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
 
-    const stCfg = STAGE_CONFIGS[this.stage];
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(stCfg.fogColor);
-    this.scene.fog = new THREE.FogExp2(stCfg.fogColor, stCfg.fogDensity);
+    this.scene.background = new THREE.Color(0x8fa3b5);
+    this.scene.fog = new THREE.FogExp2(0x8fa3b5, 0.003);
 
+    // As small as the light of the stages, so that both fit the same shaders
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04, 0.1, 100, { size: 64 }).texture;
     this.scene.environmentIntensity = 0.9;
     pmrem.dispose();
 
@@ -287,11 +293,11 @@ export class StrikeboundEngine {
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, w / Math.max(1, h), 0.15, 340);
     this.camera.position.set(0, 1.75, MENU.distance); // Start on the menu view instead of flying out of the arena centre
 
-    this.hemiLight = new THREE.HemisphereLight(stCfg.hemiSky, stCfg.hemiGround, stCfg.hemiIntensity);
+    this.hemiLight = new THREE.HemisphereLight(0xdfeaf5, 0x8a8070, 0.6);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(stCfg.sunColor, stCfg.sunIntensity);
-    this.sunLight.position.set(...stCfg.sunPos);
+    this.sunLight = new THREE.DirectionalLight(0xfff0dc, 4);
+    this.sunLight.position.set(19, 29, 15);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 6;
@@ -305,7 +311,7 @@ export class StrikeboundEngine {
     this.sunLight.shadow.radius = 2;
     this.scene.add(this.sunLight);
 
-    this.rimLight = new THREE.DirectionalLight(stCfg.rimColor, stCfg.rimIntensity);
+    this.rimLight = new THREE.DirectionalLight(0xdcebff, 0.5);
     this.rimLight.position.set(-18, 12, 20);
     this.scene.add(this.rimLight);
 
@@ -323,11 +329,9 @@ export class StrikeboundEngine {
     this.scene.add(this.arena.group);
 
     this.effects = new CombatEffects();
-    this.scene.add(this.effects.group);
+    this.scene.add(this.effects.group, this.fistFire.mesh);
     this.ultimateVfx = new UltimateVfxSystem(this.effects);
     this.scene.add(this.ultimateVfx.group);
-    this.elements = new ElementVfx();
-    this.scene.add(this.elements.group);
     this.director = new CinematicDirector(this.effects, this.ultimateVfx, this.audio, this.arena.pillars);
 
     this.fighters = [
@@ -335,29 +339,13 @@ export class StrikeboundEngine {
       this.spawnFighter(1, this.p2Class, this.p2Binding),
     ];
     this.positionFightersForRound();
-    this.environment.onReady = () => this.warmEffects();
+    this.environment.onReady = () => void this.prepareAhead(() => this.warmEffects());
 
     this.input.attach(this.renderer.domElement);
     this.input.onPadCountChange = () => this.refreshPadAssignment();
     this.autoAssignBindings();
 
-    if (!this.isSoftwareGl) {
-      this.effects.setCompileWarmup(true);
-      this.ultimateVfx.setCompileWarmup(true);
-      this.elements.setCompileWarmup(true);
-      for (const f of this.fighters) {
-        f.rig.telegraphRing.visible = true;
-        f.rig.shieldMesh.visible = true;
-      }
-      this.pipeline?.compile(this.scene, this.camera);
-      this.effects.setCompileWarmup(false);
-      this.ultimateVfx.setCompileWarmup(false);
-      this.elements.setCompileWarmup(false);
-      for (const f of this.fighters) {
-        f.rig.telegraphRing.visible = false;
-        if (f.fighterClass !== 'warden') f.rig.shieldMesh.visible = false;
-      }
-    }
+    this.pipeline?.compile(this.scene, this.camera);
 
     this.onResizeBound = this.handleResize.bind(this);
     this.onContextLostBound = (e: Event) => e.preventDefault();
@@ -387,8 +375,21 @@ export class StrikeboundEngine {
     this.scene.add(f.rig.trailGroup);
     if (f.rig.scarfMesh) this.scene.add(f.rig.scarfMesh);
     f.rig.group.visible = false;
-    void this.revealFighter(f);
+    void this.prepareAhead(() => this.revealFighter(f));
     return f;
+  }
+
+  /** Work that must reach the graphics card before a fight; the round intro waits for it, but never longer than this. */
+  private preparing = 0;
+  private static readonly LONGEST_WAIT = 6;
+
+  private async prepareAhead(work: () => Promise<void>): Promise<void> {
+    this.preparing++;
+    try {
+      await work();
+    } finally {
+      this.preparing--;
+    }
   }
 
   /** Shows a new fighter once everything about it is on the graphics card; until then the one before it stays in view. */
@@ -399,12 +400,11 @@ export class StrikeboundEngine {
     try {
       await rig.ready;
       if (gone()) return;
-      if (this.pipeline) {
-        await uploadTextures(this.renderer, rig.modelParts, gone);
-        if (gone()) return;
-        await this.pipeline.prepare(rig.modelParts, this.scene, this.camera);
-        if (gone()) return;
-        show = await drawUnseen(f.fighterClass, rig.group, rig.modelParts, gone);
+      const stop = () => gone() || this.phase === 'fighting';
+      if (this.pipeline && !stop()) {
+        await uploadTextures(this.renderer, rig.modelParts, stop);
+        if (!stop()) await unless(stop, this.pipeline.prepare(rig.modelParts, this.scene, this.camera));
+        if (!stop()) show = await drawUnseen(f.fighterClass, rig.group, rig.modelParts, stop);
       }
     } catch (e) {
       console.warn('Fighter could not be prepared ahead of time', e);
@@ -555,16 +555,6 @@ export class StrikeboundEngine {
 
   public setStage(stageId: StageId): void {
     this.stage = stageId;
-    const cfg = STAGE_CONFIGS[stageId];
-    this.arena.setStage(stageId, this.scene);
-    this.sunLight.color.setHex(cfg.sunColor);
-    this.sunLight.intensity = cfg.sunIntensity;
-    this.sunLight.position.set(...cfg.sunPos);
-    this.hemiLight.color.setHex(cfg.hemiSky);
-    this.hemiLight.groundColor.setHex(cfg.hemiGround);
-    this.hemiLight.intensity = cfg.hemiIntensity;
-    this.rimLight.color.setHex(cfg.rimColor);
-    this.rimLight.intensity = cfg.rimIntensity;
     void this.environment.setStage(stageId);
     this.pushHud();
   }
@@ -597,9 +587,8 @@ export class StrikeboundEngine {
   private startRound(): void {
     this.dropOutgoing(0);
     this.dropOutgoing(1);
-    this.scorches.length = 0;
+    this.rubble.length = 0;
     this.positionFightersForRound();
-    this.roundTimer = 120;
     this.timeScale = 1.0;
     this.hitstopTimer = 0;
     this.phase = 'round_intro';
@@ -747,7 +736,7 @@ export class StrikeboundEngine {
       const prof = FIGHTER_PROFILES[f.fighterClass];
       if (ULTIMATE_MOTIONS[f.fighterClass].beats[0] === 'cut') this.audio.playUltimateDraw();
       this.input.rumble(f.binding, 0.85, 1.0, 420);
-      this.effects.spawnRing(f.x, 0.06, f.z, f.attack.trailColor, 0.6, 6, 0.6, false, 0.3);
+      this.effects.spawnRing(f.x, 0.06, f.z, f.attack.trailColor, 0.6, 4, 0.5, false, 0.1);
       this.addCallout(
         f.x,
         2.65 * f.scale,
@@ -758,12 +747,17 @@ export class StrikeboundEngine {
         prof.ultimateSubtitle
       );
     }
-    this.swingHeard[f.id] = !f.attack || f.attack.id === 'ultimate';
+    this.swingHeard[f.id] = this.stamped[f.id] = !f.attack || f.attack.id === 'ultimate';
   }
 
   /** The swing is loudest as the weapon arrives, however long the wind-up was held. */
   private soundSwing(f: Fighter): void {
     const atk = f.attack!;
+    if (!this.stamped[f.id] && f.attackTime >= contactTime(atk) - 0.02) {
+      this.stamped[f.id] = true;
+      // The front foot comes down with the blow
+      if (atk.isHeavy && !f.airborne) this.effects.spawnDust(f.x + Math.sin(f.yaw) * 0.5 * f.scale, f.z + Math.cos(f.yaw) * 0.5 * f.scale, 5, 1.5);
+    }
     if (this.swingHeard[f.id] || f.charging || f.attackTime < contactTime(atk) - SWING_LEAD) return;
     this.swingHeard[f.id] = true;
     this.audio.playSwing(f.id, f.fighterClass, atk.isHeavy, Math.max(0, contactTime(atk) - f.attackTime), atk.id === 'light2' ? 1.08 : atk.id === 'light3' ? 0.94 : 1);
@@ -774,7 +768,7 @@ export class StrikeboundEngine {
     const atk = f.attack!;
     if (!f.charging) {
       const before = f.attackTime / atk.windup;
-      f.attackTime += dt;
+      f.attackTime += dt * comboTempo(f);
       if (atk.id === 'heavy1' && inp.heavyHeld && before < CHARGE.holdAt && f.attackTime / atk.windup >= CHARGE.holdAt) startCharge(f);
       this.soundSwing(f);
       return;
@@ -783,9 +777,8 @@ export class StrikeboundEngine {
     f.charge += dt;
     f.stamina = Math.max(0, f.stamina - CHARGE.staminaDrain * dt);
     f.staminaDelay = Math.max(f.staminaDelay, 0.4);
-    const tip = f.rig.weaponTipWorld;
-    if (Math.random() < dt * 14) this.effects.spawnGather(tip.x, tip.y, tip.z, 5, atk.trailColor, 0.9, 0.25);
     if (!wasFull && f.charge >= CHARGE.full) {
+      const tip = f.rig.weaponTipWorld;
       this.effects.spawnRing(tip.x, tip.y, tip.z, 0xffe2a0, 0.1, 1.1, 0.25, true);
       this.addCallout(f.x, 2.5 * f.scale, f.z, 'FULL CHARGE', '#ffd166', 1.0);
       this.audio.playWhoosh(false, 1.6);
@@ -813,8 +806,8 @@ export class StrikeboundEngine {
     this.audio.playParry();
     this.input.rumble(a.binding, 0.6, 0.9, 160);
     this.input.rumble(b.binding, 0.6, 0.9, 160);
-    this.effects.spawnBurst(mx, my, mz, 26, 0xffd166, 11.5, -14, 0.4, 1.25);
-    this.effects.spawnRing(mx, my, mz, 0xffffff, 0.2, 3.2, 0.34, true);
+    this.effects.spawnBurst(mx, my, mz, 16, STEEL_SPARK, 9.5, -14, 0.26, 1);
+    this.effects.spawnImpact(mx, my, mz, STEEL_SPARK, 0.26, false);
     this.addCallout(mx, my + 1.15, mz, 'CLASH!', '#ffd166', 1.28, 'Neutral Reset');
   }
 
@@ -921,8 +914,7 @@ export class StrikeboundEngine {
       this.shakeMag = Math.max(this.shakeMag, 0.26);
       this.audio.playParry(def.fighterClass);
       this.input.rumble(def.binding, 0.45, 0.7, 130);
-      this.effects.spawnBurst(mx, my, mz, 18, 0xffe2a8, 9.5, -14, 0.34, 1.05);
-      this.elements.block(def.id, mx, my, mz, nx, nz);
+      this.effects.spawnBurst(mx, my, mz, 10, STEEL_SPARK, 8.5, -14, 0.22, 0.9);
       this.addCallout(def.x, 2.35 * def.scale, def.z, 'DEFLECT', '#f8e3b0', 1.0);
       return;
     }
@@ -940,17 +932,16 @@ export class StrikeboundEngine {
       this.audio.playParry(def.fighterClass);
       this.input.rumble(def.binding, 0.75, 1.0, 220);
       this.input.rumble(att.binding, 0.65, 0.9, 200);
-      this.effects.spawnBurst(mx, my, mz, 28, 0xffd166, 12.2, -14, 0.45, 1.35);
-      this.effects.spawnImpact(mx, my, mz, 0xffb52e, 0.85);
-      this.elements.perfectParry(def.id, mx, my, mz, nx, nz);
-      this.effects.spawnRing(mx, my, mz, 0xffd166, 0.25, 3.8, 0.4, true);
-      this.effects.spawnRing(def.x, 0.14, def.z, def.id === 0 ? 0x2de1c2 : 0xf05d4f, 0.4, 3.6, 0.4);
+      this.effects.spawnBurst(mx, my, mz, 18, STEEL_SPARK, 10, -14, 0.3, 1.05);
+      this.effects.spawnImpact(mx, my, mz, STEEL_SPARK, 0.3, false);
+      this.effects.spawnRing(def.x, 0.14, def.z, atk.trailColor, 0.4, 3.2, 0.4);
       this.addCallout(att.x, 2.55 * att.scale, att.z, 'PERFECT PARRY!', '#ffd166', 1.34, 'Riposte Open');
       return;
     }
 
     // 3. Guard Block
-    if (def.guardFactor > 0.45 && facing && atk.id !== 'ultimate') {
+    // An ultimate may come from behind its target, so a raised guard counts all round
+    if (def.guardFactor > 0.45 && (facing || atk.id === 'ultimate')) {
       const outcome = resolveGuardBlock(att, def, atk);
       if (outcome.guardBroken) react(def, 'stagger', def.staggerTimer, 0.9);
       else reactToStrike(def, att, atk, 'block_hit', BLOCK_HIT_TIME, atk.damage * 0.8);
@@ -960,9 +951,8 @@ export class StrikeboundEngine {
       this.hitstopTimer = 0.036;
       this.shakeMag = Math.max(this.shakeMag, 0.22);
       this.input.rumble(def.binding, 0.35, 0.6, 110);
-      this.effects.spawnBurst(mx, my, mz, 12, 0x93c5fd, 7.0, -14, 0.26, 0.92);
-      this.effects.spawnImpact(mx, my, mz, 0x6fb2ff, 0.42, false);
-      this.elements.block(def.id, mx, my, mz, nx, nz);
+      this.effects.spawnBurst(mx, my, mz, atk.isHeavy ? 10 : 7, STEEL_SPARK, 7, -14, 0.18, 0.8);
+      this.effects.spawnImpact(mx, my, mz, STEEL_SPARK, 0.18, false);
 
       if (outcome.guardBroken) {
         this.audio.playGuardBreak();
@@ -1000,7 +990,7 @@ export class StrikeboundEngine {
       addFocus(att, atk.focusGain);
       this.hitstopTimer = Math.max(this.hitstopTimer, atk.hitstop);
       this.audio.playBlock();
-      this.effects.spawnBurst(mx, my, mz, 12, 0xffd9a0, 8, -14, 0.3, 0.95);
+      this.effects.spawnBurst(mx, my, mz, 7, STEEL_SPARK, 7, -14, 0.2, 0.85);
       this.addCallout(def.x, 2.25 * def.scale, def.z, `${dmg}`, '#f8e3b0', 0.96, 'ARMORED');
       return;
     }
@@ -1026,11 +1016,23 @@ export class StrikeboundEngine {
       addFocus(att, atk.focusGain + (att.comboCount >= 4 ? 2 : 0));
     }
     addFocus(def, dmg * 0.4);
-    const { burn, lifesteal, staminaDrain, pushback, shock } = getTrait(att.fighterClass);
+    const { bleed, lifesteal, staminaDrain, pushback, shock, plunder, hobble } = getTrait(att.fighterClass);
     const shocked = !!shock && att.comboCount % 3 === 0 && atk.id !== 'ultimate';
     if (lifesteal && !att.dead) att.hp = Math.min(att.maxHp, att.hp + Math.round(dmg * lifesteal));
+    if (plunder) {
+      const taken = Math.min(plunder, def.focus);
+      def.focus -= taken;
+      att.focus = Math.min(att.maxFocus, att.focus + taken);
+    }
     if (staminaDrain) def.stamina = Math.max(0, def.stamina - staminaDrain);
-    if (burn && atk.isHeavy && atk.id !== 'ultimate' && !downed && def.hp > 0) this.ignite(def, burn);
+    if (hobble && atk.isLow) def.hobbleTimer = hobble;
+    if (bleed && atk.isHeavy && atk.id !== 'ultimate' && !downed && def.hp > 0) this.wound(def, bleed);
+
+    const { fire } = getTrait(att.fighterClass);
+    if (fire && atk.isHeavy && atk.id !== 'ultimate' && !downed && def.hp > 0) {
+      setAblaze(def, fire);
+      this.addCallout(def.x, 2.7 * def.scale, def.z, 'ABLAZE', '#ff9a4a', 0.95);
+    }
 
     const isRead = tag !== 'NORMAL' && tag !== 'RIPOSTE' && tag !== 'BREAK';
     const extraReadStop = isRead ? 0.02 : 0;
@@ -1042,20 +1044,9 @@ export class StrikeboundEngine {
     this.input.rumble(att.binding, 0.3, atk.isHeavy ? 0.85 : 0.45, atk.isHeavy ? 170 : 80);
     this.input.rumble(def.binding, 0.65, atk.isHeavy ? 1.0 : 0.65, atk.isHeavy ? 220 : 120);
 
-    if (atk.id !== 'ultimate') this.elements.hit(att.id, mx, my, mz, nx, nz, atk.isHeavy);
-    const sparkCol = isRead ? 0xffd166 : att.id === 0 ? 0x2de1c2 : 0xf05d4f;
-    this.effects.spawnBurst(
-      mx,
-      my,
-      mz,
-      atk.isHeavy ? 22 : 12,
-      atk.isHeavy ? 0xffb703 : sparkCol,
-      atk.isHeavy ? 11 : 7.8,
-      -17,
-      0.38,
-      atk.isHeavy ? 1.3 : 0.95
-    );
-    this.effects.spawnImpact(mx, my, mz, atk.isHeavy ? 0xff8a1e : sparkCol, atk.isHeavy ? 0.75 : 0.45);
+    this.effects.spawnBurst(mx, my, mz, atk.isHeavy ? 12 : 7, fire ? 0xff8a2a : STEEL_SPARK, atk.isHeavy ? 9 : 7, -17, 0.24, atk.isHeavy ? 1.05 : 0.8);
+    if (fire) this.fistFire.hit(att, mx, my, mz, nx, nz, atk.isHeavy && (atk.id !== 'ultimate' || isFinalUlt));
+    else this.effects.spawnImpact(mx, my, mz, STEEL_SPARK, atk.isHeavy ? 0.3 : 0.2);
     if (atk.isHeavy || atk.id === 'light3' || isFinalUlt || tag === 'PUNISH') {
       this.effects.spawnRing(def.x, 0.14, def.z, atk.trailColor, 0.35, 3.2, 0.35);
     }
@@ -1065,17 +1056,19 @@ export class StrikeboundEngine {
     const kb = atk.knockback * fScale * (atk.id === 'ultimate' ? 1 : (pushback ?? 1));
     const ly = atk.launchY * fScale;
 
+    const standing = juggle && !wasAirborne && !downed && ULTIMATE_MOTIONS[att.fighterClass].lift === 0;
     if (def.hp <= 0) {
       this.knockOut(att, def, nx, nz, kb, ly);
-    } else if (atk.ragdollTime > 0 || def.posture <= 0 || isFinalUlt || wasAirborne || downed) {
+    } else if (!standing && (atk.ragdollTime > 0 || def.posture <= 0 || isFinalUlt || wasAirborne || downed)) {
       const postureBroken = def.posture <= 0;
       def.ragdollTimer = Math.max(atk.ragdollTime, postureBroken ? 1.4 : 1.15);
       react(def, 'down');
       def.ragdoll.poseBlend = 0;
       // The first blows of an ultimate hold them up for the last
+      const { lift = 2.4, topple = 3.4 } = juggle ? ULTIMATE_MOTIONS[att.fighterClass] : {};
       const away = juggle ? 0.7 : THREE.MathUtils.clamp(kb * 0.42, 1.8, 4.6);
-      def.ragdoll.launch(nx * away, juggle ? (ULTIMATE_MOTIONS[att.fighterClass].lift ?? 2.4) : THREE.MathUtils.clamp(ly * 0.6, 2.2, 4.2), nz * away);
-      def.ragdoll.topple(nx, nz, 3.4 + Math.random() * 0.8);
+      def.ragdoll.launch(nx * away, juggle ? lift : THREE.MathUtils.clamp(ly * 0.6, 2.2, 4.2), nz * away);
+      def.ragdoll.topple(nx, nz, topple + Math.random() * 0.8);
       def.vx = nx * kb * 0.55;
       def.vz = nz * kb * 0.55;
       def.posture = def.maxPosture;
@@ -1101,11 +1094,7 @@ export class StrikeboundEngine {
       def.ragdoll.applyImpulse(nx * kb * 0.72, ly * 0.35, nz * kb * 0.72, BONE.HEAD, 0.016);
       def.vx = nx * kb * 0.38;
       def.vz = nz * kb * 0.38;
-      def.recoverTimer = comboHitstun(att, atk) + (shocked ? shock : 0);
-      if (shocked) {
-        this.effects.spawnBurst(def.x, 1.3 * def.scale, def.z, 16, 0xfff48a, 7, 0, 0.3, 1);
-        this.elements.shock(att.id, def.recoverTimer);
-      }
+      def.recoverTimer = standing ? 0.42 : comboHitstun(att, atk) + (shocked ? shock : 0);
       reactToStrike(def, att, atk, 'hit', def.recoverTimer, dmg);
       this.addCallout(
         def.x,
@@ -1114,70 +1103,64 @@ export class StrikeboundEngine {
         `${dmg}`,
         isRead ? '#ffd166' : '#f8fafc',
         tag !== 'NORMAL' ? 1.12 : 0.96,
-        tag !== 'NORMAL' ? tag : shocked ? 'SHOCKED' : undefined
+        tag !== 'NORMAL' ? tag : shocked ? 'STUNNED' : hobble && atk.isLow ? 'HOBBLED' : undefined
       );
     }
   }
 
-  private ignite(f: Fighter, damage: number): void {
-    f.burnTimer = BURN_TIME;
-    f.burnRate = (damage * DAMAGE_SCALE) / BURN_TIME;
-    this.addCallout(f.x, 2.7 * f.scale, f.z, 'ABLAZE', '#ff9a4a', 0.95);
-    this.effects.spawnEmbers(f.x, 1.1 * f.scale, f.z, 18, 0xff7a2a, 0.5, 1);
+  private wound(f: Fighter, damage: number): void {
+    f.bleedTimer = BLEED_TIME;
+    f.bleedRate = (damage * DAMAGE_SCALE) / BLEED_TIME;
+    this.addCallout(f.x, 2.7 * f.scale, f.z, 'BLEEDING', '#c9574f', 0.95);
+    this.effects.spawnBurst(f.x, 1.1 * f.scale, f.z, 8, BLOOD, 2.2, -14, 0.5, 1.3);
   }
 
-  /** A heavy swing of the fire god sets the spot where it lands alight. */
-  private scorch(f: Fighter): void {
-    const fire = getTrait(f.fighterClass).groundFire;
+  /** A heavy swing breaks the ground where it lands; the ring shows how far it hurts. */
+  private breakGround(f: Fighter): void {
+    const harm = getTrait(f.fighterClass).brokenGround;
     const atk = f.attack;
-    if (!fire || !atk?.isHeavy || atk.id === 'ultimate' || f.airborne) return;
+    if (!harm || !atk?.isHeavy || atk.id === 'ultimate' || f.airborne) return;
     const t = contactTime(atk);
-    if (f.attackTime < t || f.scorched === atk) return;
-    f.scorched = atk;
+    if (f.attackTime < t || f.brokeGround === atk) return;
+    f.brokeGround = atk;
     const reach = Math.min(1.7, atk.range * 0.6);
-    const patch = { owner: f.id, x: f.x + Math.sin(f.yaw) * reach, z: f.z + Math.cos(f.yaw) * reach, life: SCORCH.life, damage: fire, spark: 0 };
-    if (this.scorches.length >= SCORCH.max) this.scorches.shift();
-    this.scorches.push(patch);
-    this.effects.spawnEmbers(patch.x, 0.1, patch.z, 20, 0xff7a2a, 1, 1);
+    const patch = { owner: f.id, x: f.x + Math.sin(f.yaw) * reach, z: f.z + Math.cos(f.yaw) * reach, life: RUBBLE.life, damage: harm };
+    if (this.rubble.length >= RUBBLE.max) this.rubble.shift();
+    this.rubble.push(patch);
+    this.ultimateVfx.crack(patch.x, patch.z, f.yaw, RUBBLE.radius, 0, GROUND_MARK, 0.2, true, 0.12);
+    this.effects.spawnRing(patch.x, 0.05, patch.z, GROUND_MARK, RUBBLE.radius * 1.1, RUBBLE.radius * 1.1, RUBBLE.life, false, 0.55);
   }
 
-  /** Standing in the flames hurts; jumping over them does not. */
+  /** Standing on broken ground hurts; jumping over it does not. */
   private tickScorches(dt: number): void {
-    for (let i = this.scorches.length - 1; i >= 0; i--) {
-      const s = this.scorches[i];
+    for (let i = this.rubble.length - 1; i >= 0; i--) {
+      const s = this.rubble[i];
       s.life -= dt;
       if (s.life <= 0) {
-        this.scorches.splice(i, 1);
+        this.rubble.splice(i, 1);
         continue;
-      }
-      s.spark -= dt;
-      if (s.spark <= 0) {
-        s.spark = 0.07;
-        const a = Math.random() * Math.PI * 2;
-        const r = Math.sqrt(Math.random()) * SCORCH.radius;
-        this.effects.spawnEmbers(s.x + Math.cos(a) * r, 0.05, s.z + Math.sin(a) * r, 3, 0xff7a2a, 0.35, 0.8);
       }
       const rival = this.fighters[1 - s.owner];
       if (this.phase !== 'fighting' || rival.dead || rival.iframes > 0 || rival.y > 0.3) continue;
-      if (Math.hypot(rival.x - s.x, rival.z - s.z) > SCORCH.radius + 0.2) continue;
-      rival.burnDebt += ((s.damage * DAMAGE_SCALE) / SCORCH.life) * dt;
-      if (rival.burnDebt < 1) continue;
-      rival.burnDebt -= 1;
+      if (Math.hypot(rival.x - s.x, rival.z - s.z) > RUBBLE.radius + 0.2) continue;
+      rival.hurtDebt += ((s.damage * DAMAGE_SCALE) / RUBBLE.life) * dt;
+      if (rival.hurtDebt < 1) continue;
+      rival.hurtDebt -= 1;
       rival.hp = Math.max(1, rival.hp - 1);
       rival.hitFlash = Math.max(rival.hitFlash, 0.25);
     }
   }
 
-  /** Fire hurts in whole points and never takes the last one. */
-  private tickBurn(f: Fighter, dt: number): void {
-    if (f.burnTimer <= 0 || f.dead || this.phase !== 'fighting') return;
-    f.burnTimer -= dt;
-    f.burnDebt += f.burnRate * dt;
-    if (f.burnDebt < 1) return;
-    f.burnDebt -= 1;
+  /** A wound hurts in whole points and never takes the last one. */
+  private tickBleed(f: Fighter, dt: number): void {
+    if (f.bleedTimer <= 0 || f.dead || this.phase !== 'fighting') return;
+    f.bleedTimer -= dt;
+    f.hurtDebt += f.bleedRate * dt;
+    if (f.hurtDebt < 1) return;
+    f.hurtDebt -= 1;
     f.hp = Math.max(1, f.hp - 1);
     const chest = f.ragdoll.pos[BONE.CHEST];
-    this.effects.spawnEmbers(chest.x, chest.y - 0.2, chest.z, 9, 0xff7a2a, 0.35, 0.8);
+    this.effects.spawnBurst(chest.x, chest.y - 0.2, chest.z, 3, BLOOD, 0.8, -14, 0.5, 1.2);
   }
 
   /** Nobody dies in training. */
@@ -1193,37 +1176,30 @@ export class StrikeboundEngine {
     def.ragdoll.topple(nx, nz, 3.8);
     def.vx = nx * kb * 0.72;
     def.vz = nz * kb * 0.72;
-    this.effects.spawnBurst(def.x, 1.2, def.z, 34, 0xffd166, 13, -16, 0.65, 1.45);
-    this.effects.spawnRing(def.x, 0.18, def.z, 0xffd166, 0.4, 5.8, 0.62);
+    this.effects.spawnBurst(def.x, 1.2, def.z, 20, STEEL_SPARK, 11, -16, 0.36, 1.15);
+    this.effects.spawnRing(def.x, 0.18, def.z, 0xd9d2c6, 0.4, 5, 0.6);
     this.endRound(att.id, 'K.O.!');
   }
 
-  private endRound(winner: 0 | 1 | 'draw', reason: string): void {
+  private endRound(winner: 0 | 1, reason: string): void {
     if (this.phase !== 'fighting') return;
     this.phase = 'round_end';
     this.phaseTimer = 2.8;
     this.audio.playGong(true);
 
-    if (winner === 0 || winner === 1) {
-      const w = this.fighters[winner];
-      const loser = this.fighters[winner === 0 ? 1 : 0];
-      w.roundsWon++;
-      this.matchWinner = winner;
-      this.showBanner(reason, `${w.label} Wins Round ${this.roundNumber}`, 2.6);
-      if (loser.dead) {
-        this.hitstopTimer = 0.095;
-        this.shakeMag = Math.max(this.shakeMag, 0.3);
-        if (w.roundsWon >= this.roundsToWin) {
-          loser.hitFlash = 0.2; // A full flash would glow for the whole slow motion
-          this.phaseTimer = this.director.startFinisher(w, loser, this.camera);
-          this.bannerTimer = 0;
-        } else {
-          this.timeScale = 0.4;
-        }
-      }
+    const w = this.fighters[winner];
+    const loser = this.fighters[winner === 0 ? 1 : 0];
+    w.roundsWon++;
+    this.matchWinner = winner;
+    this.showBanner(reason, `${w.label} Wins Round ${this.roundNumber}`, 2.6);
+    this.hitstopTimer = 0.095;
+    this.shakeMag = Math.max(this.shakeMag, 0.3);
+    if (w.roundsWon >= this.roundsToWin) {
+      loser.hitFlash = 0.2; // A full flash would glow for the whole slow motion
+      this.phaseTimer = this.director.startFinisher(w, loser, this.camera);
+      this.bannerTimer = 0;
     } else {
-      this.showBanner('Time Over', 'Draw Round', 2.6);
-      this.matchWinner = 'draw';
+      this.timeScale = 0.4;
     }
     this.pushHud();
   }
@@ -1245,13 +1221,9 @@ export class StrikeboundEngine {
   private flashAway(f: Fighter, opp: Fighter, inp: FighterInput): void {
     const dir = this.worldMove(inp);
     if (dir.length() <= 0.15) dir.set(f.x - opp.x, f.z - opp.z);
-    const colour = f.id === 0 ? 0x8fe8dc : 0xf2a79c;
-    this.effects.spawnAfterimage(f.ragdoll.pos, 0, 0, colour);
     startFlash(f, dir.x, dir.y);
-    this.elements.gust(f.id, f.x, f.y + 1.05 * f.scale, f.z, f.blinkDirX, f.blinkDirZ);
-    this.effects.spawnAfterimage(f.ragdoll.pos, f.blinkDirX, f.blinkDirZ, colour);
     this.effects.spawnDust(f.x, f.z, 9, 2.8);
-    this.audio.playBlink(f.fighterClass);
+    this.audio.playBlink();
     this.input.rumble(f.binding, 0.25, 0.45, 90);
     this.addCallout(f.x, 2.3 * f.scale, f.z, 'FLASH', '#a5e8ff', 1.0);
   }
@@ -1265,12 +1237,15 @@ export class StrikeboundEngine {
     f.reaction.time += dt;
     f.postDodgeWindow = Math.max(0, f.postDodgeWindow - dt);
     f.leaptTimer = Math.max(0, f.leaptTimer - dt);
+    f.blockedTimer = Math.max(0, f.blockedTimer - dt);
     tickBlinkCharges(f, dt);
     tickFlashCharges(f, dt);
-    this.tickBurn(f, dt);
+    if (this.phase === 'fighting') tickAblaze(f, dt);
+    this.tickBleed(f, dt);
+    f.hobbleTimer = Math.max(0, f.hobbleTimer - dt);
     if (f.id === 0) this.tickScorches(dt);
-    if (f.attack) this.scorch(f);
-    else f.scorched = null;
+    if (f.attack) this.breakGround(f);
+    else f.brokeGround = null;
     const blinkInput = wantsBlink(f, inp.guardHeld, Math.hypot(inp.moveX, inp.moveY));
     f.comboChainTimer = Math.max(0, f.comboChainTimer - dt);
     if (f.comboChainTimer <= 0 && !f.attack) f.comboStep = 0;
@@ -1402,8 +1377,7 @@ export class StrikeboundEngine {
       if (blinkInput && moveMag > 0.15 && f.dodgeTimer <= 0 && canCancel && f.attack?.id !== 'ultimate') {
         if (spendStamina(f, BLINK.staminaCost, this.staminaCallbacks)) {
           startBlink(f, wMoveX, wMoveZ);
-          this.elements.gust(f.id, f.x, f.y + 1.05 * f.scale, f.z, f.blinkDirX, f.blinkDirZ);
-          this.audio.playBlink(f.fighterClass);
+          this.audio.playBlink();
           showBlink(this.effects, f, 'off');
         }
       }
@@ -1416,12 +1390,7 @@ export class StrikeboundEngine {
           f.whiffRecovering = false;
           startJump(f, wMoveX, wMoveZ, 4.25 * prof.speedMul);
           this.audio.playDodge();
-          if (f.gliding) {
-            this.effects.spawnPetals(f.x, f.y + 1.3 * f.scale, f.z, 14, 0xfdfaf0, 4, 1.8);
-            this.effects.spawnRing(f.x, f.y + 0.1, f.z, 0xf5d488, 0.25, 1.5, 0.28);
-          } else {
-            this.effects.spawnDust(f.x, f.z, 5, 1.8);
-          }
+          if (!f.gliding) this.effects.spawnDust(f.x, f.z, 5, 1.8);
         }
       }
 
@@ -1468,10 +1437,11 @@ export class StrikeboundEngine {
               1.25 * f.scale,
               pz,
               pRes.penalized ? 0x94a3b8 : 0xffd166,
-              0.16,
-              0.85,
-              0.24,
-              true
+              0.1,
+              0.4,
+              0.2,
+              true,
+              0.35
             );
           }
         }
@@ -1549,7 +1519,7 @@ export class StrikeboundEngine {
       animT = 1 - f.blinkTimer / BLINK.duration;
       const fromX = f.x;
       const fromZ = f.z;
-      const step = f.blinkDistance * (blinkTravel(animT) - blinkTravel(before));
+      const step = ultimateDrag(opp) * f.blinkDistance * (blinkTravel(animT) - blinkTravel(before));
       f.x += f.blinkDirX * step;
       f.z += f.blinkDirZ * step;
       resolveArenaObstacles(f, this.arena.pillars);
@@ -1560,19 +1530,18 @@ export class StrikeboundEngine {
       f.yaw = Math.atan2(opp.x - f.x, opp.z - f.z);
       f.rig.setTrail(false, 0xffffff);
       if (f.blinkTimer <= 0) showBlink(this.effects, f, 'on');
-      else if (Math.floor(animT * 4) > Math.floor(before * 4)) showBlink(this.effects, f, 'along');
     } else if (f.dodgeTimer > 0) {
       f.dodgeTimer -= dt;
       anim = 'dodge';
       animT = 1 - Math.max(0, f.dodgeTimer) / 0.46;
-      const spd = 7.8 * prof.speedMul * (0.42 + 0.58 * Math.sin(animT * Math.PI));
+      const spd = ultimateDrag(opp) * 7.8 * prof.speedMul * (0.42 + 0.58 * Math.sin(animT * Math.PI));
       f.vx = f.dodgeDirX * spd;
       f.vz = f.dodgeDirZ * spd;
     } else if (f.attack) {
       this.tickAttackClock(f, inp, dt);
       // A dive stays dangerous until the feet touch down
       if (f.attack.id === 'air_heavy' && f.airborne) f.attackTime = Math.min(f.attackTime, f.attack.activeEnd * 0.92);
-      if (f.attack.id === 'ultimate') this.moveUltimate(f, dt);
+      if (f.attack.id === 'ultimate') this.moveUltimate(f, opp, dt);
       updateWhiffState(f);
       anim = f.attack.id;
       animT = Math.min(1, f.attackTime / f.attack.duration);
@@ -1580,8 +1549,7 @@ export class StrikeboundEngine {
         f.attack.multiHit !== undefined
           ? f.attackTime > f.attack.windup && f.attackTime < f.attack.activeEnd
           : f.attackTime > f.attack.windup * 0.92 && f.attackTime < f.attack.activeEnd + 0.05;
-      // An element leaves its own trail
-      f.rig.setTrail(swinging && f.attack.id !== 'ultimate', f.attack.trailColor, ELEMENT_OF[f.fighterClass] ? 0.3 : 1);
+      f.rig.setTrail(swinging && f.attack.id !== 'ultimate' && !getTrait(f.fighterClass).fire, f.attack.trailColor, f.attack.isHeavy ? 1 : 0.7);
 
       let lunge = 0;
       if (f.attack.id === 'ultimate') {
@@ -1602,6 +1570,10 @@ export class StrikeboundEngine {
       if (f.charging || (f.attack.id === 'heavy_side' && f.attackTime < f.attack.windup)) {
         f.yaw += shortestAngle(f.yaw, Math.atan2(opp.x - f.x, opp.z - f.z)) * Math.min(1, dt * (f.charging ? 4 : 10));
       }
+      if (f.attack.id !== 'ultimate' && !f.airborne && opp.dodgeTimer <= 0 && opp.blinkTimer <= 0 && f.attackTime < contactTime(f.attack)) {
+        const off = shortestAngle(f.yaw, Math.atan2(opp.x - f.x, opp.z - f.z));
+        f.yaw += THREE.MathUtils.clamp(off, -TRACKING * dt, TRACKING * dt);
+      }
       if (f.attack.id === 'heavy_side' && f.attackTime > 0.05 && f.attackTime < f.attack.windup * 0.95) {
         const side = f.sideStep * 4.4 * prof.speedMul;
         f.vx += Math.cos(f.yaw) * side;
@@ -1614,7 +1586,7 @@ export class StrikeboundEngine {
       }
     } else {
       f.whiffRecovering = false;
-      f.rig.setTrail(false, f.id === 0 ? 0x2de1c2 : 0xf05d4f);
+      f.rig.setTrail(false, 0xffffff);
       const parrying = isParryCommitted(f);
       const guarding = isFightActive && !f.airborne && inp.guardHeld && !parrying;
       f.guardFactor = THREE.MathUtils.damp(f.guardFactor, guarding ? 1 : 0, 12, dt);
@@ -1626,7 +1598,9 @@ export class StrikeboundEngine {
       );
       const maxSpd =
         (guarding || parrying ? 2.1 : f.exhaustedTimer > 0 ? 2.5 : sprinting ? 4.25 * SPRINT.speedMul : 4.25) *
-        prof.speedMul;
+        prof.speedMul *
+        (f.hobbleTimer > 0 ? HOBBLED : 1) *
+        ultimateDrag(opp);
       const tvx = isFightActive && moveMag > 0.05 ? wMoveX * maxSpd : 0;
       const tvz = isFightActive && moveMag > 0.05 ? wMoveZ * maxSpd : 0;
       // Little steering in the air: a jump is a commitment
@@ -1685,11 +1659,10 @@ export class StrikeboundEngine {
     f.rig.setHitFlash(f.hitFlash, 0xffffff);
   }
 
-  private moveUltimate(f: Fighter, dt: number): void {
+  private moveUltimate(f: Fighter, opp: Fighter, dt: number): void {
+    trackUltimate(f, opp, dt);
     if (followRise(f)) this.landFighter(f);
-    const { hidden } = ULTIMATE_MOTIONS[f.fighterClass];
-    // Comes back out of the dark facing the marked spot
-    if (hidden && f.attackTime >= hidden[1] && f.attackTime - dt < hidden[1]) f.yaw = Math.atan2(f.ultAimX - f.x, f.ultAimZ - f.z);
+    wheelRound(f, dt);
   }
 
   private reactionPose(f: Fighter) {
@@ -1794,7 +1767,7 @@ export class StrikeboundEngine {
   private releaseThrow(f: Fighter, opp: Fighter): void {
     const nx = Math.sin(f.yaw);
     const nz = Math.cos(f.yaw);
-    const dmg = Math.round(THROW.damage * DAMAGE_SCALE * FIGHTER_PROFILES[f.fighterClass].damageMul);
+    const dmg = Math.round(THROW.damage * DAMAGE_SCALE * FIGHTER_PROFILES[f.fighterClass].damageMul * (getTrait(f.fighterClass).throwDamage ?? 1));
     opp.hp = Math.max(this.minHp, opp.hp - dmg);
     opp.hitFlash = 1;
     opp.comboCount = 0;
@@ -1943,23 +1916,30 @@ export class StrikeboundEngine {
     }
   }
 
-  /** Stone broken loose by ultimates is lit by the stage, so its shaders can only be built once that has loaded. */
-  private warmEffects(): void {
+  /**
+   * Draws every effect once, unseen, when a stage has loaded. The graphics driver finishes a shader only when it is
+   * first used, which would otherwise stop the picture at the first hit, guard or special move.
+   */
+  private async warmEffects(): Promise<void> {
     if (!this.pipeline) return;
+    await this.pipeline.prepare([this.scene], this.scene, this.camera);
+    if (this.isDisposed || (this.phase !== 'home' && this.phase !== 'round_intro')) return;
+    const extras = this.fighters.flatMap(({ rig }) => [rig.telegraphRing, rig.shieldMesh, rig.trailGroup]);
+    const shown = extras.map((o) => o.visible);
     this.effects.setCompileWarmup(true);
     this.ultimateVfx.setCompileWarmup(true);
-    this.elements.setCompileWarmup(true);
-    this.pipeline.compile(this.scene, this.camera);
+    for (const o of extras) o.visible = true;
+    this.pipeline.drawUnseen(this.scene, this.camera);
+    extras.forEach((o, i) => (o.visible = shown[i]));
     this.effects.setCompileWarmup(false);
     this.ultimateVfx.setCompileWarmup(false);
-    this.elements.setCompileWarmup(false);
   }
 
   private stopCinematics(): void {
     this.director.reset(this.camera);
     this.ultimateVfx.reset();
-    this.elements.reset();
     this.effects.reset();
+    this.fistFire.reset();
   }
 
   /** Fight camera first, then whatever the director lays over it for this frame. */
@@ -1999,17 +1979,12 @@ export class StrikeboundEngine {
 
     if (this.phase === 'round_intro') {
       this.phaseTimer -= rawDt;
-      if (this.phaseTimer <= 0) {
+      if (this.phaseTimer <= 0 && (this.preparing === 0 || this.phaseTimer < -StrikeboundEngine.LONGEST_WAIT)) {
         this.phase = 'fighting';
         this.showBanner('Fight!', '', 0.9);
       }
     } else if (this.phase === 'fighting') {
-      if (this.mode !== 'training') this.roundTimer = Math.max(0, this.roundTimer - dt);
-      if (this.roundTimer <= 0) {
-        const r0 = f0.hp / f0.maxHp;
-        const r1 = f1.hp / f1.maxHp;
-        this.endRound(r0 > r1 ? 0 : r1 > r0 ? 1 : 'draw', 'Time Over');
-      }
+      // No clock: a round lasts until somebody is knocked out
     } else if (this.phase === 'round_end') {
       this.phaseTimer -= rawDt;
       this.settleWinner();
@@ -2136,11 +2111,6 @@ export class StrikeboundEngine {
           ? f.attackTime / Math.max(0.05, f.attack.windup)
           : 0;
       const isParryWin = windProg > 0.52;
-      // Some fighters are out of sight for the middle of a blink
-      const { veil, wings } = BLINKS[f.fighterClass];
-      const blink = f.blinkTimer > 0 ? 1 - f.blinkTimer / BLINK.duration : -1;
-      f.rig.setBodyVisible(!(veil && blink > veil[0] && blink < veil[1]) && !isHidden(f));
-      f.rig.setWings(this.phase === 'home' || f.victory || f.gliding || f.attack?.id === 'ultimate' || (wings && blink >= 0) ? 1 : f.airborne ? 0.55 : f.sprinting ? 0.2 : 0);
       f.rig.syncFromRagdoll(
         f.ragdoll,
         f.yaw,
@@ -2155,7 +2125,7 @@ export class StrikeboundEngine {
     }
     if (slowed) for (const f of this.fighters) this.smoother.restore(f);
     this.ultimateVfx.update(this.fighters, this.camera, dt);
-    this.elements.update(this.fighters, this.scorches, this.camera, dt);
+    this.fistFire.update(this.fighters, dt);
   }
 
   private toFighterHud(f: Fighter, opp: Fighter, w: number, h: number): FighterHudState {
@@ -2243,7 +2213,6 @@ export class StrikeboundEngine {
       cameraStyle: this.cameraStyle,
       stage: this.stage,
       roundNumber: this.roundNumber,
-      roundTimer: Math.ceil(this.roundTimer),
       roundsToWin: this.roundsToWin,
       p1: this.toFighterHud(f0, f1, w, h),
       p2: this.toFighterHud(f1, f0, w, h),
@@ -2262,14 +2231,16 @@ export class StrikeboundEngine {
     this.simTime += rawDt;
     this.updateSimulation(rawDt);
     this.environment.setDim(this.director.dim);
+    this.environment.update(this.simTime);
     this.effects.syncView(this.camera, this.sunLight, this.scene.environmentIntensity);
     if (this.pipeline) {
       const budget = this.pipeline.effectsBudget;
       this.effects.density = budget;
-      this.ultimateVfx.rich = this.elements.rich = budget >= 0.5;
+      this.ultimateVfx.rich = budget >= 0.5;
       this.pipeline.focus = this.director.focus;
       this.pipeline.focusDistance = this.director.focusDistance;
       this.pipeline.exposure = this.environment.exposure;
+      this.pipeline.grade.copy(this.environment.grade);
       this.pipeline.render(this.scene, this.camera, this.simTime);
     } else {
       this.renderer.toneMappingExposure = this.environment.exposure;
@@ -2294,8 +2265,8 @@ export class StrikeboundEngine {
       this.removeRig(f.rig);
     }
     this.effects.dispose();
+    this.fistFire.dispose();
     this.ultimateVfx.dispose();
-    this.elements.dispose();
     this.arena.dispose();
     this.environment.dispose();
     this.pipeline?.dispose();

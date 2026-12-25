@@ -27,7 +27,7 @@ const courtyard={cloudLight:[.56,.66,.5],
   // small ones floating higher
   ...[[2,21,13,4],[52,30,16,5],[-58,33,15,5],[112,29,13,4],[-150,29,17,5],[150,37,15,5],[-105,41,14,4],[10,44,18,5]].map(([az,el,w,h],i)=>({az,el,w,h,seed:40+i,min:.35,towers:[[-.2,1,.6],[.4,.6,.5]],fade:.12,float:1,hazeAmt:.5,dist:.06}))],
  streaks:[{el:27,h:8,fx:.055,fy:.5,seed:300,wob:9,cut:.55,soft:.22,a:.5,lit:.3,col:hex(0xeaf5f8),shade:hex(0xb8daf3)},{el:50,h:14,fx:.03,fy:.3,seed:310,wob:16,cut:.5,soft:.3,a:.45,lit:.5,col:hex(0xdff0f8),shade:hex(0x9fcdf0)}],
- land:{near:110,far:16000,step:.0028,hazeL:5200,hazeP:.95,hazeMax:.8,eps:.8,
+ land:{near:9,far:16000,step:.0028,hazeL:5200,hazeP:.95,hazeMax:.8,eps:.8,
   height(X,Z,r0,az){const R=Math.hypot(X,Z);let h=-1+ss(120,900,R)*fbm(X/330,Z/330,21,4)*46*ss(.3,.62,fbm(X/800,Z/800,24,2));let k='grass',id=0;
    if(R>1300){const [a,b]=warp(X,Z,1500,900,31);const m=ridged(a/2700,b/2700,33,7)*ss(1300,4200,R);h+=m*640*(0.5+.9*fbm(X/5200,Z/5200,35,2))}
    // one great snow-capped cone to the right of the gate
@@ -37,7 +37,9 @@ const courtyard={cloudLight:[.56,.66,.5],
    return{h,k,id}},
   color(s,l,X,Z,r,ny){l+=(fbm(X/(r*.02),Z/(r*.02),71,3)-.5)*.3;
    if(s.k==='tree'){if(s.id>.8&&r<1200)return tones(l,[hex(0xc9799f),hex(0xeaa3bd),hex(0xf9c9d6)]);const v=s.id*.25;return tones(l,[mix3(hex(0x2a7468),hex(0x357f5a),v*3),mix3(hex(0x3f9a68),hex(0x5cab5a),v*3),mix3(hex(0x7cc56c),hex(0xa3d26a),v*3)])}
-   if(s.k==='grass')return tones(l+.12,[hex(0x4f9f66),hex(0x7cc266),hex(0xa4d670)]);
+   if(s.k==='grass'){// strokes of darker and lighter grass, and flowers near the garden
+    const near=1-ss(60,260,r);const q=fbm(X/9,Z/9,75,4),v=fbm(X/1.6,Z/1.6,76,3);let c=tones(l+.12+(q-.5)*1.5*near,[hex(0x5aa566),hex(0x7dbf66),hex(0x9fd070)]);c=mix3(c,hex(0x5c9f5e),ss(.52,.6,v)*near*.45);
+    if(near>0){const k=.55,cx=Math.floor(X/k),cz=Math.floor(Z/k),h=hash(cx,cz,77);if(h>.86-.12*ss(.5,.62,q)){const x=(cx+.25+.5*hash(cx,cz,78))*k,z=(cz+.25+.5*hash(cx,cz,79))*k;const d=Math.hypot(X-x,Z-z);if(d<.11+r*.0012)c=mix3(c,h>.95?hex(0xf6e6a8):h>.9?hex(0xf4f1ea):hex(0xf1b4c6),near)}}return c}
    if(s.k==='fuji'){const snow=s.h>1230+(noise(Math.atan2(Z+11300,X-4700)*11+40,3,63)-.5)*900;return snow?tones(l,[hex(0x9db9e6),hex(0xd5e4f5),hex(0xf4f4f0)]):tones(l,[hex(0x4b77b4),hex(0x5f8fc6),hex(0x7aa8d4)])}
    const g=ss(500,1200,s.h);return tones(l,[mix3(hex(0x2f6f8a),hex(0x4f78ae),g),mix3(hex(0x4a9a8c),hex(0x7199c4),g),mix3(hex(0x76bd94),hex(0xa3c0d8),g)])},
   mist(s,X,Z,r){return(1-ss(0,1,(s.h+20)/(r*.05)))*ss(1200,4000,r)*.62}}};
@@ -73,13 +75,13 @@ const dusk={
    const g=ss(300,1100,s.h);return tones(l,[mix3(hex(0x4d2f66),hex(0x603c7c),g),mix3(hex(0x7a3f72),hex(0x8c4f8a),g),mix3(hex(0xc0626c),hex(0xe88c7c),g)])},
   mist(s,X,Z,r){return Math.max((1-ss(0,1,(s.h+20)/(r*.055)))*ss(700,3200,r)*.8,(1-ss(.0,.035,s.h/r))*.5)}},
  // the lake mirrors the sky; drawn once the upper half is finished
- after({a,W,H,x,az,ppd,EL0,P,mix3,fbm,ss,clamp}){const y0=Math.round(-EL0*ppd);for(let y=y0-1;y>=0;y--){const d=(y0-y)/ppd;const k=Math.pow(d/10,.8);const sx=(fbm(az*.2,d*26/(1+d),611,3,72)-.5)*(9+d*2);const jy=(fbm(az*.45,d*20/(1+d*.6),615,4,162)-.5)*(1.2+d*2.2);let X=Math.round(x+sx*ppd*.35);X=((X%W)+W)%W;const Y=clamp(Math.round(y0+(d*1.0+Math.max(0,jy)*1.0)*ppd),y0+1,H-1);const i=(Y*W+X)*3;let c=[a[i],a[i+1],a[i+2]];c=mix3(c,[.36,.17,.42],.12+k*.26);
-   const j=(y*W+x)*3;a[j]=c[0];a[j+1]=c[1];a[j+2]=c[2]}}};
+ after({a,W,H,x,az,ppd,EL0,P,mix3,fbm,ss,clamp}){const y0=Math.round(-EL0*ppd);for(let y=y0-1;y>=0;y--){const d=(y0-y)/ppd;const k=Math.pow(d/10,.8);const sx=(fbm(az*.2,d*26/(1+d),611,3,72)-.5)*(9+d*2);const jy=(fbm(az*.45,d*20/(1+d*.6),615,4,162)-.5)*(1.2+d*2.2);let X=Math.round(x+sx*ppd*.35);X=((X%W)+W)%W;const Y=clamp(Math.round(y0+(d*1.0+Math.max(0,jy)*1.0)*ppd),y0+1,H-1);const i=(Y*W+X)*4;let c=[a[i],a[i+1],a[i+2]];c=mix3(c,[.36,.17,.42],.12+k*.26);
+   const j=(y*W+x)*4;a[j]=c[0];a[j+1]=c[1];a[j+2]=c[2];a[j+3]=1}}};
 
 const dawn={
- sun:{az:25,el:9.6},keyAz:52,keyEl:38,hazeR:60,brush:.17,
+ sun:{az:25,el:15.5},keyAz:52,keyEl:38,hazeR:60,brush:.17,
  sky:[[0,hex(0x9cc9d6)],[2.5,hex(0x74aac8)],[5.5,hex(0x4d7db3)],[9.5,hex(0x3c5a9f)],[15,hex(0x35438c)],[26,hex(0x2c3179)],[45,hex(0x232562)],[90,hex(0x191b4a)]],
- glows:[{az:25,el:7,r:26,p:1.4,a:.55,col:hex(0x86c4dc)},{az:25,el:9.6,r:8,p:1.7,a:.55,col:hex(0xbfe8ec)},{az:-95,el:1,r:75,sy:4.2,p:1.6,a:.7,col:hex(0xc98fc4)}],
+ glows:[{az:25,el:13,r:26,p:1.4,a:.55,col:hex(0x86c4dc)},{az:25,el:15.5,r:8,p:1.7,a:.55,col:hex(0xbfe8ec)},{az:-95,el:1,r:75,sy:4.2,p:1.6,a:.7,col:hex(0xc98fc4)}],
  disc:{r:4.3,core:hex(0xfbf8e6),edge:hex(0xf3f1dc),moon:1,mare:hex(0xcfdcdc)},
  stars:{a:hex(0xf4f7ff),b:hex(0xffe9c8),from:3,to:9,band:0},
  hazeCol:hex(0x86abca),hazeSun:hex(0xa5cfdc),rim:hex(0xe6fbf0),
@@ -105,14 +107,14 @@ const dawn={
    l+=(noise(X/11,Z/11,373)-.5)*.8+(noise(X/4,Z/4,374)-.5)*.4;return tones(l,[hex(0x334a86),hex(0x46659c),hex(0x7ba3c0)])},
   mist(s,X,Z,r,az){const lay=(fbm(az*.16+r*.002,r*.0016,381,4,0)-.5);return 1-ss(-.02,.052+.03*lay,(s.h-6+lay*r*.03)/r)}},
  after({a,W,H,x,az,ppd,EL0,P,mix3,fbm,ss,clamp}){// sea of mist below the horizon
-  const y0=Math.round(-EL0*ppd);const top=Math.round(1.15*ppd);for(let y=y0+top;y>=0;y--){const el=(y-y0)/ppd;const d=Math.max(.05,1.6-el);const px=360*.1;const v=fbm(az*.1,Math.log(d)*3.2,701,5,36);const v2=fbm(az*.1,Math.log(d*1.09)*3.2,701,5,36);let c=mix3([.44,.60,.76],[.60,.76,.85],ss(-.06,.06,v-v2+.012));c=mix3(c,[.36,.48,.70],ss(.52,.7,v)*.55);c=mix3(c,P.haze(az),.42*ss(-3,1,el)+.12);const al=ss(1.15,-.1,el+(v-.5)*1.5);const j=(y*W+x)*3;a[j]=a[j]+(c[0]-a[j])*al;a[j+1]=a[j+1]+(c[1]-a[j+1])*al;a[j+2]=a[j+2]+(c[2]-a[j+2])*al}}};
+  const y0=Math.round(-EL0*ppd);const top=Math.round(1.15*ppd);for(let y=y0+top;y>=0;y--){const el=(y-y0)/ppd;const d=Math.max(.05,1.6-el);const px=360*.1;const v=fbm(az*.1,Math.log(d)*3.2,701,5,36);const v2=fbm(az*.1,Math.log(d*1.09)*3.2,701,5,36);let c=mix3([.44,.60,.76],[.60,.76,.85],ss(-.06,.06,v-v2+.012));c=mix3(c,[.36,.48,.70],ss(.52,.7,v)*.55);c=mix3(c,P.haze(az),.42*ss(-3,1,el)+.12);const al=ss(1.15,-.1,el+(v-.5)*1.5);const j=(y*W+x)*4;a[j+3]=Math.max(a[j+3],al);a[j]=a[j]+(c[0]-a[j])*al;a[j+1]=a[j+1]+(c[1]-a[j+1])*al;a[j+2]=a[j+2]+(c[2]-a[j+2])*al}}};
 // ---------------------------------------------------------------- terrace above a sea of clouds
 const dayCloud=[[.16,hex(0x8d9fdd)],[.33,hex(0x9fb2e8)],[.38,hex(0xb9c6f1)],[.5,hex(0xcad4f5)],[.55,hex(0xe6e0ee)],[.66,hex(0xf0e6e2)],[.71,hex(0xf8eed8)],[1,hex(0xfbf3df)]];
-const rows=[];{let sd=1200;const R=[[1.1,2.4,15,3.4,.42],[-.6,1,19,4.6,.3],[-2.6,1,26,6.4,.18],[-5.4,1,36,8.4,.08],[-9.2,1,50,10.5,0]];
- R.forEach(([el,,w,h,dist],k)=>{const n=Math.round(360/(w*.62));for(let i=0;i<n;i++){const j=(hash(i,k,1201)-.5),q=hash(i,k,1202);rows.push({az:(i+.5+j*.5)*360/n-180,el:el-h*.32+(hash(i,k,1203)-.5)*h*.28,w:w*(.8+q*.5),h:h*(.62+hash(i,k,1204)*.62),seed:sd++,min:w>30?.62:.45,towers:[[-.3+j*.4,.85,.6],[.34,.6+q*.4,.5],[-.72,.4,.4]],dist,tone:.13,fade:.95,hazeAmt:.95,sink:mix3(hex(0x8fa2e2),hex(0xd8d6ee),Math.min(1,dist*2.2)),lightEl:46})}})}
-const sky={low:-10,
+const rows=[];{let sd=1200;const R=[[1.1,2.4,15,3.4,.42],[-.6,1,19,4.6,.3],[-2.6,1,26,6.4,.18],[-5.4,1,36,8.4,.08],[-9.2,1,50,10.5,0],[-14.5,1,64,13,0]];
+ R.forEach(([el,,w,h,dist],k)=>{const n=Math.round(360/(w*.62));for(let i=0;i<n;i++){const j=(hash(i,k,1201)-.5),q=hash(i,k,1202);rows.push({az:(i+.5+j*.5)*360/n-180,el:el-h*.32+(hash(i,k,1203)-.5)*h*.28,w:w*(.8+q*.5),h:h*(.62+hash(i,k,1204)*.62),seed:sd++,near:k>=2,min:w>30?.62:.45,towers:[[-.3+j*.4,.85,.6],[.34,.6+q*.4,.5],[-.72,.4,.4]],dist,tone:.13,fade:.95,hazeAmt:.95,sink:mix3(hex(0x8fa2e2),hex(0xd8d6ee),Math.min(1,dist*2.2)),lightEl:46})}})}
+const sky={low:-16,
  sun:{az:118,el:46},keyAz:118,keyEl:46,brush:.16,cloudLight:[.5,.74,.42],
- sky:[[-10,hex(0xb4bfee)],[-3,hex(0xccd3f2)],[0,hex(0xfbeccb)],[2.2,hex(0xe8f1e4)],[5,hex(0xb6e4ee)],[9,hex(0x80cbf1)],[15,hex(0x52a9ea)],[25,hex(0x3587de)],[42,hex(0x2a6bca)],[64,hex(0x2558b2)],[90,hex(0x234b9c)]],
+ sky:[[-16,hex(0xaab6ea)],[-10,hex(0xb4bfee)],[-3,hex(0xccd3f2)],[0,hex(0xfbeccb)],[2.2,hex(0xe8f1e4)],[5,hex(0xb6e4ee)],[9,hex(0x80cbf1)],[15,hex(0x52a9ea)],[25,hex(0x3587de)],[42,hex(0x2a6bca)],[64,hex(0x2558b2)],[90,hex(0x234b9c)]],
  glows:[{az:118,el:1,r:60,sy:4.6,p:1.5,a:.45,col:hex(0xffe9bd)}],
  hazeCol:hex(0xe9e4ea),hazeSun:hex(0xffeccb),hazeR:60,rim:hex(0xfff6dc),
  cloud:dayCloud,
@@ -130,8 +132,6 @@ const sky={low:-10,
  overlay(C,az,el){const dx=wrapD(az+17)*Math.cos(el*Math.PI/180),dy=el-29,r=4.6,d=Math.hypot(dx,dy);if(d>r+.2)return C;const cut=Math.hypot(dx-1.9,dy-1.5);const k=clamp((r-d)*18)*clamp((cut-r*.86)*14);const m=fbm(dx*.5+9,dy*.5+3,1391,4);return mix3(C,mix3(hex(0xf4f6ee),hex(0xc3dbf2),ss(.46,.62,m)*.7),k*.78)}};
 
 // ---------------------------------------------------------------- open tropical sea after a shower
-const bow=[[0,hex(0x7b62c8)],[.2,hex(0x4f8fe0)],[.4,hex(0x58cfa4)],[.6,hex(0xf2e678)],[.8,hex(0xf5a45c)],[1,hex(0xe8697a)]];
-const storm=[[.2,hex(0x4d7f9f)],[.38,hex(0x5b90ac)],[.43,hex(0x70a5bb)],[.56,hex(0x82b5c5)],[.61,hex(0xa3cdd3)],[.74,hex(0xb9dcdc)],[.8,hex(0xdcece4)],[1,hex(0xecf3e8)]];
 const ocean={low:-1,
  sun:{az:-145,el:42},keyAz:-140,keyEl:44,brush:.15,cloudLight:[-.5,.72,.48],
  sky:[[0,hex(0xeef7e2)],[2.5,hex(0xcff2e4)],[6,hex(0x9ce8e4)],[12,hex(0x63d2e0)],[21,hex(0x38b4d8)],[36,hex(0x2494c8)],[60,hex(0x1f7cb4)],[90,hex(0x1c6ea6)]],
@@ -141,19 +141,14 @@ const ocean={low:-1,
  cumulus:[
   ...[[-168,3,34,5],[-128,3,28,5],[-86,3,32,6],[-46,3,30,5],[118,3,32,6],[156,3,30,5]].map(([az,el,w,h],i)=>({az,el:el-1.5,w,h,seed:1400+i,min:.45,towers:[[-.35,.7,.5],[.3,1,.5]],dist:.32,fade:.5})),
   // the shower that has just passed, with rain still under it
-  {az:62,el:3,w:58,h:25,seed:1412,min:.55,towers:[[.05,1,.5],[-.42,.66,.5],[.5,.72,.42]],ramp:storm,fade:.5,hazeAmt:.5,dist:.1},
-  {az:14,el:3.5,w:44,h:13,seed:1413,min:.5,towers:[[.3,1,.55],[-.4,.62,.5]],ramp:storm,fade:.45,hazeAmt:.5,dist:.16},
-  {az:98,el:2.5,w:36,h:12,seed:1414,min:.5,towers:[[-.2,1,.6],[.5,.5,.4]],dist:.12,fade:.45,
-   veil:(C,az,el)=>{if(el>9||el<-1)return C;const dx=wrapD(az-58);const k=(1-ss(18,34,Math.abs(dx+el*.7)))*(1-ss(5,9,el))*(.42+.4*(fbm((az+el*.55)*1.1,el*.05,1433,4)-.35));return mix3(C,hex(0x7fb2c2),clamp(k)*.8)}},
-  {az:-62,el:2.5,w:36,h:16,seed:1415,min:.5,towers:[[-.1,1,.58],[.46,.5,.44]]},
+  {az:62,el:3,w:58,h:25,seed:1412,min:.55,towers:[[.05,1,.5],[-.42,.66,.5],[.5,.72,.42]],fade:.5,hazeAmt:.5,dist:.1},
+  {az:14,el:3.5,w:44,h:13,seed:1413,min:.5,towers:[[.3,1,.55],[-.4,.62,.5]],fade:.45,hazeAmt:.5,dist:.16},
+  {az:98,el:2.5,w:36,h:12,seed:1414,min:.5,towers:[[-.2,1,.6],[.5,.5,.4]],dist:.12,fade:.45},  {az:-62,el:2.5,w:36,h:16,seed:1415,min:.5,towers:[[-.1,1,.58],[.46,.5,.44]]},
   {az:-112,el:3,w:30,h:11,seed:1416,min:.45,towers:[[.1,1,.6],[-.5,.6,.45]]},
   {az:178,el:2.5,w:42,h:19,seed:1417,min:.5,towers:[[-.2,1,.6],[.36,.66,.5],[-.66,.4,.4]]},
   {az:134,el:3,w:24,h:8,seed:1418,min:.45,towers:[[0,1,.6],[.5,.5,.4]]},
   ...[[-28,23,15,3.4],[-78,29,16,4],[-150,28,17,4.6],[150,33,15,4],[108,30,15,4]].map(([az,el,w,h],i)=>({az,el,w,h,seed:1440+i,min:.35,towers:[[-.2,1,.6],[.4,.6,.5]],fade:.12,float:1,hazeAmt:.5,dist:.06}))],
  streaks:[{el:34,h:13,fx:.04,fy:.34,seed:1500,wob:14,cut:.5,soft:.24,a:.62,lit:.5,col:hex(0xe4f7f2),shade:hex(0x7fd0e2)},{el:17,h:6,fx:.05,fy:.6,seed:1510,wob:6,cut:.55,soft:.18,a:.5,lit:.3,col:hex(0xecf8ee),shade:hex(0x9fe0e4)}],
- overlay(C,az,el){if(el<-.5)return C;const d=Math.hypot(wrapD(az-35)*Math.cos(el*Math.PI/180*.6),el+13);
-  const band=(r,w,flip,a)=>{const u=(d-r)/w+.5;if(u<-.3||u>1.3)return;const k=ss(-.25,.12,u)*(1-ss(.88,1.25,u))*a;const c=lib().ramp(bow,flip?1-u:u);C=mix3(C,c,k)};
-  if(d<39.5)C=mix3(C,hex(0xe6f5ec),.10*ss(24,39.5,d));band(41,3.5,0,.56*(.5+.5*ss(-1,9,el))*(1-.35*ss(14,29,el)));band(50,3.6,1,.15*(1-.6*ss(14,40,el)));return C},
  land:{near:500,far:15000,step:.003,hazeL:6200,hazeMax:.84,eps:.9,
   height(X,Z,r0,az){let h=-20,k='sea',id=0;const R=Math.hypot(X,Z);
    for(const [a,r,w,H,s] of [[-24,3300,900,330,1],[-31,4300,1500,620,2],[-98,5200,1900,520,4],[-137,3000,800,300,5],[-166,6200,2000,900,6],[128,4600,1500,430,8],[5,7200,1700,560,10],[24,5600,900,260,11]]){const x=Math.sin(a*Math.PI/180)*r,z=-Math.cos(a*Math.PI/180)*r;const [p,q]=warp(X,Z,900,520,1600+s*7);const d=Math.hypot(p-x,q-z)/w;if(d<1.4){const v=H*(Math.pow(Math.max(0,1-d/1.15),1.15)*1.25)*(.55+.9*ridged(X/(w*.9),Z/(w*.9),1650+s,5))-26*ss(.8,1.2,d);if(v>h)h=v}}
@@ -163,16 +158,10 @@ const ocean={low:-1,
    if(s.k==='tree'){const v=s.id*.3;return tones(l,[mix3(hex(0x1c7470),hex(0x2a8462),v*3),mix3(hex(0x2f9f72),hex(0x55b062),v*3),mix3(hex(0x79c974),hex(0xa8d873),v*3)])}
    return tones(l,[hex(0x3a7d8c),hex(0x5aa39a),hex(0x9ccba4)])},
   mist(s,X,Z,r){return(1-ss(0,.03,s.h/r))*.42}},
- after({a,W,H,x,az,ppd,EL0,P,mix3,fbm,ss,clamp}){const y0=Math.round(-EL0*ppd);for(let y=y0-1;y>=0;y--){const d=(y0-y)/ppd;const j=(y*W+x)*3;
+ after({a,W,H,x,az,ppd,EL0,P,mix3,fbm,ss,clamp}){const y0=Math.round(-EL0*ppd);for(let y=y0-1;y>=0;y--){const d=(y0-y)/ppd;const j=(y*W+x)*4;
    let c=lib().ramp([[0,hex(0x3a9fc4)],[.4,hex(0x2795c0)],[1.3,hex(0x24a6c2)],[3,hex(0x2dbac2)],[10,hex(0x46d0c2)]],d);
    const u=Math.log(d+.12)*9;const n=fbm(az*.5,u,1711,4,180),n2=fbm(az*1.5,u*2.4,1713,4,540);
    c=mix3(c,mix3(c,hex(0x1f7fae),.5),ss(.5,.56,n));c=mix3(c,hex(0x7fdcd6),ss(.64,.69,n2+(n-.5)*.4)*.45);c=mix3(c,hex(0xe9fbf0),ss(.78,.82,n2+(n-.5)*.5)*.75);
    c=mix3(c,hex(0xbfeee4),(1-ss(0,.35,d))*.5);a[j]=c[0];a[j+1]=c[1];a[j+2]=c[2]}}};
 
-// ---------------------------------------------------------------- single clouds for the drifting cards: colour, then coverage
-const cells=[[12,2,17,12,[[0,1,.6],[.5,.55,.45],[-.55,.5,.45]]],[34,2,18,9,[[-.3,1,.55],[.4,.7,.5]]],[56,2,18,13,[[.15,1,.5],[-.5,.5,.5]]],[78,2,18,8,[[0,1,.7],[-.6,.6,.4],[.62,.5,.4]]],
- [12,24.5,18,8,[[.3,1,.6],[-.4,.7,.5]]],[34,24.5,17,13,[[-.1,1,.5],[.5,.6,.45]]],[56,24.5,18,10,[[-.35,.9,.5],[.35,1,.5]]],[78,24.5,18,11,[[0,1,.55],[-.55,.62,.45],[.6,.42,.4]]]];
-const puff=(cov)=>({low:-10,sun:{az:62,el:46},keyAz:62,keyEl:46,brush:cov?.05:.16,cloudLight:[.5,.74,.42],sky:[[0,cov?[0,0,0]:hex(0xc3ccf2)]],hazeCol:hex(0xc3ccf2),
- cloud:cov?[[0,[1,1,1]],[1,[1,1,1]]]:dayCloud,cumulus:cells.map(([az,el,w,h,towers],i)=>({az,el,w:w*.86,h,seed:1900+i,min:.32,towers,fade:cov?.0001:.5,hazeAmt:cov?0:.7}))});
-const puffs=puff(false),puffsa=puff(true);
-return{courtyard,dusk,dawn,sky,ocean,puffs,puffsa}};
+return{courtyard,dusk,dawn,sky,ocean}};
