@@ -18,6 +18,7 @@ import {
 import {
   AiDifficulty,
   CameraStyle,
+  FIGHTER_CLASSES,
   FIGHTER_PROFILES,
   FighterClass,
   FighterHudState,
@@ -26,6 +27,7 @@ import {
   InputBinding,
   STAGE_CONFIGS,
   StageId,
+  getUltimateDef,
 } from '../game/types';
 
 interface GameHudProps {
@@ -43,7 +45,7 @@ interface GameHudProps {
   onCycleBinding: (slot: 0 | 1) => void;
 }
 
-const CLASSES: FighterClass[] = ['ronin', 'warden', 'breaker', 'vanguard'];
+const CLASSES: FighterClass[] = FIGHTER_CLASSES;
 const STAGES: StageId[] = ['courtyard', 'dusk', 'dawn'];
 const DIFFICULTIES: AiDifficulty[] = ['rookie', 'master', 'legend'];
 
@@ -169,9 +171,12 @@ export function GameHud({
         {/* Side Fighter Selectors (Center remains completely open for live 3D arena showcase!) */}
         <div className="my-auto flex items-center justify-between gap-4 py-2">
           {/* P1 Card */}
-          <div className="pointer-events-auto w-[225px] rounded-xl border border-[#2de1c2]/35 bg-[#171311]/86 p-3.5 md:w-[248px]">
+          <div className="pointer-events-auto w-[238px] rounded-xl border border-[#2de1c2]/35 bg-[#171311]/88 p-3 md:w-[264px]">
             <div className="mb-2 flex items-center justify-between">
-              <span className="font-display text-2xl font-extrabold italic text-[#2de1c2]">P1</span>
+              <div className="flex items-baseline gap-2">
+                <span className="font-display text-2xl font-extrabold italic text-[#2de1c2]">P1</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[#ede4d4]/55">10 Warriors</span>
+              </div>
               <button
                 onClick={() => onCycleBinding(0)}
                 title="Click to switch input device"
@@ -186,40 +191,51 @@ export function GameHud({
               </button>
             </div>
 
-            <div className="mb-2.5 grid grid-cols-2 gap-1.5">
+            <div className="mb-2 grid grid-cols-2 gap-1">
               {CLASSES.map((c) => {
                 const active = hud.p1.fighterClass === c;
+                const prof = FIGHTER_PROFILES[c];
                 return (
                   <button
                     key={c}
                     onClick={() => onSetFighterClass(0, c)}
-                    className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                    className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] font-semibold transition-colors ${
                       active
                         ? 'bg-[#2de1c2] text-[#111518]'
                         : 'border border-[#f4efe6]/10 bg-[#211c19] text-[#f4efe6]/85 hover:border-[#2de1c2]/50'
                     }`}
                   >
-                    {FIGHTER_PROFILES[c].name}
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: active ? '#111518' : prof.accentHex }}
+                    />
+                    <span className="truncate">{prof.name}</span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="border-t border-[#f4efe6]/10 pt-2">
+            <div className="border-t border-[#f4efe6]/10 pt-1.5">
               <div className="flex items-center justify-between text-[11px] font-semibold text-[#f4efe6]">
-                <span>{p1Prof.weapon}</span>
-                <span className="tabular-nums text-[#2de1c2]">{p1Prof.maxHp} HP</span>
+                <span className="truncate pr-1">{p1Prof.weapon}</span>
+                <span className="shrink-0 tabular-nums text-[#2de1c2]">{p1Prof.maxHp} HP</span>
               </div>
-              <p className="mt-1 text-[11px] leading-snug text-[#ede4d4]/70">{p1Prof.description}</p>
+              <div className="mt-0.5 text-[10px] font-semibold text-[#d9a552]">
+                ULT: {getUltimateDef(hud.p1.fighterClass).name}
+              </div>
+              <p className="mt-0.5 text-[10px] leading-snug text-[#ede4d4]/70">{p1Prof.description}</p>
             </div>
           </div>
 
           {/* P2 / CPU Card */}
-          <div className="pointer-events-auto w-[225px] rounded-xl border border-[#f05d4f]/35 bg-[#171311]/86 p-3.5 md:w-[248px]">
+          <div className="pointer-events-auto w-[238px] rounded-xl border border-[#f05d4f]/35 bg-[#171311]/88 p-3 md:w-[264px]">
             <div className="mb-2 flex items-center justify-between">
-              <span className="font-display text-2xl font-extrabold italic text-[#f05d4f]">
-                {hud.mode === 'cpu' ? 'CPU' : 'P2'}
-              </span>
+              <div className="flex items-baseline gap-2">
+                <span className="font-display text-2xl font-extrabold italic text-[#f05d4f]">
+                  {hud.mode === 'cpu' ? 'CPU' : 'P2'}
+                </span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[#ede4d4]/55">10 Warriors</span>
+              </div>
               {hud.mode === 'cpu' ? (
                 <div className="flex items-center gap-1 rounded-md border border-[#f4efe6]/15 bg-[#241f1c] px-2 py-1 text-[11px] font-semibold text-[#f05d4f]">
                   <Cpu className="h-3 w-3" />
@@ -241,27 +257,32 @@ export function GameHud({
               )}
             </div>
 
-            <div className="mb-2.5 grid grid-cols-2 gap-1.5">
+            <div className="mb-2 grid grid-cols-2 gap-1">
               {CLASSES.map((c) => {
                 const active = hud.p2.fighterClass === c;
+                const prof = FIGHTER_PROFILES[c];
                 return (
                   <button
                     key={c}
                     onClick={() => onSetFighterClass(1, c)}
-                    className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                    className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] font-semibold transition-colors ${
                       active
                         ? 'bg-[#f05d4f] text-[#fff8f5]'
                         : 'border border-[#f4efe6]/10 bg-[#211c19] text-[#f4efe6]/85 hover:border-[#f05d4f]/50'
                     }`}
                   >
-                    {FIGHTER_PROFILES[c].name}
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: active ? '#fff8f5' : prof.accentHex }}
+                    />
+                    <span className="truncate">{prof.name}</span>
                   </button>
                 );
               })}
             </div>
 
             {hud.mode === 'cpu' ? (
-              <div className="border-t border-[#f4efe6]/10 pt-2">
+              <div className="border-t border-[#f4efe6]/10 pt-1.5">
                 <div className="mb-1 text-[10px] font-semibold text-[#ede4d4]/65">CPU Difficulty</div>
                 <div className="grid grid-cols-3 gap-1">
                   {DIFFICULTIES.map((d) => (
@@ -280,12 +301,15 @@ export function GameHud({
                 </div>
               </div>
             ) : (
-              <div className="border-t border-[#f4efe6]/10 pt-2">
+              <div className="border-t border-[#f4efe6]/10 pt-1.5">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-[#f4efe6]">
-                  <span>{p2Prof.weapon}</span>
-                  <span className="tabular-nums text-[#f05d4f]">{p2Prof.maxHp} HP</span>
+                  <span className="truncate pr-1">{p2Prof.weapon}</span>
+                  <span className="shrink-0 tabular-nums text-[#f05d4f]">{p2Prof.maxHp} HP</span>
                 </div>
-                <p className="mt-1 text-[11px] leading-snug text-[#ede4d4]/70">{p2Prof.description}</p>
+                <div className="mt-0.5 text-[10px] font-semibold text-[#d9a552]">
+                  ULT: {getUltimateDef(hud.p2.fighterClass).name}
+                </div>
+                <p className="mt-0.5 text-[10px] leading-snug text-[#ede4d4]/70">{p2Prof.description}</p>
               </div>
             )}
           </div>

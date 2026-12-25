@@ -63,6 +63,7 @@ export class LocalInputRouter {
   private bufArrows = new ActionBuffer();
   private bufPad: [ActionBuffer, ActionBuffer] = [new ActionBuffer(), new ActionBuffer()];
   private prevPadBtns: [boolean[], boolean[]] = [[], []];
+  private cachedPads: Gamepad[] = [];
 
   public pausePressed = false;
   public gamepadCount = 0;
@@ -169,7 +170,7 @@ export class LocalInputRouter {
   public rumble(binding: InputBinding, weak: number, strong: number, durationMs: number): void {
     if (binding !== 'pad0' && binding !== 'pad1') return;
     const idx = binding === 'pad0' ? 0 : 1;
-    const gp = this.getConnectedGamepads()[idx];
+    const gp = this.cachedPads[idx];
     if (!gp) return;
     const act = (gp as Gamepad & { vibrationActuator?: { playEffect?: (t: string, o: Record<string, number>) => Promise<unknown> } }).vibrationActuator;
     if (act?.playEffect) {
@@ -184,19 +185,22 @@ export class LocalInputRouter {
     }
   }
 
-  private getConnectedGamepads(): Gamepad[] {
+  private pollGamepads(): void {
+    this.cachedPads.length = 0;
     const raw = navigator.getGamepads?.();
-    if (!raw) return [];
-    const list: Gamepad[] = [];
+    if (!raw) {
+      this.gamepadCount = 0;
+      return;
+    }
     for (let i = 0; i < raw.length; i++) {
       const p = raw[i];
-      if (p && p.connected) list.push(p);
+      if (p && p.connected) this.cachedPads.push(p);
     }
-    return list;
+    this.gamepadCount = this.cachedPads.length;
   }
 
   public refreshGamepadCount(): number {
-    this.gamepadCount = this.getConnectedGamepads().length;
+    this.pollGamepads();
     return this.gamepadCount;
   }
 
@@ -280,8 +284,8 @@ export class LocalInputRouter {
     this.bufPad[0].tick(dt);
     this.bufPad[1].tick(dt);
 
-    const pads = this.getConnectedGamepads();
-    this.gamepadCount = pads.length;
+    this.pollGamepads();
+    const pads = this.cachedPads;
 
     for (let pi = 0; pi < 2; pi++) {
       const gp = pads[pi];
@@ -391,7 +395,7 @@ export class LocalInputRouter {
 
     // Gamepad 0 or 1
     const idx = binding === 'pad0' ? 0 : 1;
-    const gp = this.getConnectedGamepads()[idx];
+    const gp = this.cachedPads[idx];
     if (!gp) return empty;
 
     const dz = (v: number) => (Math.abs(v) < 0.16 ? 0 : (v - Math.sign(v) * 0.16) / 0.84);

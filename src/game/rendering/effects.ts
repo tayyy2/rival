@@ -12,6 +12,7 @@ interface Particle {
   maxLife: number;
   scale: number;
   gravity: number;
+  isDust: boolean;
   color: THREE.Color;
 }
 
@@ -25,7 +26,7 @@ interface ShockRing {
   endScale: number;
 }
 
-const MAX_PARTICLES = 180;
+const MAX_PARTICLES = 150;
 const _dummy = new THREE.Object3D();
 
 export class CombatEffects {
@@ -34,13 +35,15 @@ export class CombatEffects {
   private inst: THREE.InstancedMesh;
   private rings: ShockRing[] = [];
   private disposables: { dispose: () => void }[] = [];
+  private colorDirty = false;
 
   constructor() {
-    const pGeo = new THREE.OctahedronGeometry(0.08, 0);
+    const pGeo = new THREE.OctahedronGeometry(0.078, 0);
     const pMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.92,
+      depthWrite: false,
     });
     this.inst = new THREE.InstancedMesh(pGeo, pMat, MAX_PARTICLES);
     this.inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -60,6 +63,7 @@ export class CombatEffects {
         maxLife: 0.4,
         scale: 1,
         gravity: -16,
+        isDust: false,
         color: new THREE.Color(0xffffff),
       });
       _dummy.position.set(0, -50, 0);
@@ -72,11 +76,11 @@ export class CombatEffects {
     this.disposables.push(pGeo, pMat);
 
     // Pre-allocated expanding shockwave rings
-    const ringGeo = new THREE.RingGeometry(0.76, 1.0, 32);
+    const ringGeo = new THREE.RingGeometry(0.76, 1.0, 36);
     ringGeo.rotateX(-Math.PI / 2);
     this.disposables.push(ringGeo);
 
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 14; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xffd166,
         transparent: true,
@@ -101,6 +105,13 @@ export class CombatEffects {
     }
   }
 
+  public setCompileWarmup(visible: boolean): void {
+    const r = this.rings[0];
+    if (r && !r.active) {
+      r.mesh.visible = visible;
+    }
+  }
+
   public spawnBurst(
     x: number,
     y: number,
@@ -117,6 +128,7 @@ export class CombatEffects {
       const p = this.particles[i];
       if (!p.active) {
         p.active = true;
+        p.isDust = false;
         p.x = x;
         p.y = y;
         p.z = z;
@@ -131,6 +143,36 @@ export class CombatEffects {
         p.scale = scaleBase * (0.65 + Math.random() * 0.85);
         p.gravity = gravity;
         p.color.setHex(colorHex);
+        this.inst.setColorAt(i, p.color);
+        this.colorDirty = true;
+        spawned++;
+      }
+    }
+  }
+
+  /** Spawns soft billowing sandstone dust puffs on slams, dodges, and sprints. */
+  public spawnDust(x: number, z: number, count = 7, spread = 2.6): void {
+    let spawned = 0;
+    for (let i = 0; i < MAX_PARTICLES && spawned < count; i++) {
+      const p = this.particles[i];
+      if (!p.active) {
+        p.active = true;
+        p.isDust = true;
+        const a = Math.random() * Math.PI * 2;
+        p.x = x + Math.cos(a) * 0.25;
+        p.y = 0.12 + Math.random() * 0.1;
+        p.z = z + Math.sin(a) * 0.25;
+        const sp = spread * (0.4 + Math.random() * 0.8);
+        p.vx = Math.cos(a) * sp;
+        p.vy = 0.9 + Math.random() * 1.4;
+        p.vz = Math.sin(a) * sp;
+        p.maxLife = 0.42 + Math.random() * 0.3;
+        p.life = p.maxLife;
+        p.scale = 1.6 + Math.random() * 1.4;
+        p.gravity = -1.6;
+        p.color.setHex(0xd6c7af);
+        this.inst.setColorAt(i, p.color);
+        this.colorDirty = true;
         spawned++;
       }
     }
@@ -181,27 +223,37 @@ export class CombatEffects {
         continue;
       }
       p.vy += p.gravity * dt;
+      if (p.isDust) {
+        p.vx *= 0.94;
+        p.vz *= 0.94;
+      }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
       if (p.y < 0.05) {
         p.y = 0.05;
-        p.vy *= -0.35;
+        p.vy *= -0.25;
         p.vx *= 0.72;
         p.vz *= 0.72;
       }
       const ratio = p.life / p.maxLife;
-      const sc = p.scale * ratio;
+      const sc = p.isDust ? p.scale * (0.6 + (1 - ratio) * 1.1) * ratio : p.scale * ratio;
       _dummy.position.set(p.x, p.y, p.z);
-      _dummy.rotation.set(p.life * 8, p.life * 5, 0);
-      _dummy.scale.set(sc * 0.7, sc * 1.45, sc * 0.7);
+      _dummy.rotation.set(p.life * 6, p.life * 4, 0);
+      if (p.isDust) {
+        _dummy.scale.set(sc * 1.1, sc * 0.75, sc * 1.1);
+      } else {
+        _dummy.scale.set(sc * 0.65, sc * 1.55, sc * 0.65);
+      }
       _dummy.updateMatrix();
       this.inst.setMatrixAt(i, _dummy.matrix);
-      this.inst.setColorAt(i, p.color);
     }
     if (anyDirty) {
       this.inst.instanceMatrix.needsUpdate = true;
-      if (this.inst.instanceColor) this.inst.instanceColor.needsUpdate = true;
+    }
+    if (this.colorDirty && this.inst.instanceColor) {
+      this.inst.instanceColor.needsUpdate = true;
+      this.colorDirty = false;
     }
 
     for (let i = 0; i < this.rings.length; i++) {

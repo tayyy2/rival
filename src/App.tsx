@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { StrikeboundEngine } from './game/engine';
+import { StrikeboundEngine } from './game/core/engine';
 import { FighterHudState, HudSnapshot } from './game/types';
 import { GameHud } from './components/GameHud';
 
@@ -10,8 +10,8 @@ const makeInitialFighter = (id: 0 | 1): FighterHudState => ({
   className: id === 0 ? 'Ronin' : 'Vanguard',
   accentHex: id === 0 ? '#2de1c2' : '#f05d4f',
   binding: id === 0 ? 'kbm' : 'arrows',
-  hp: id === 0 ? 120 : 112,
-  maxHp: id === 0 ? 120 : 112,
+  hp: id === 0 ? 220 : 205,
+  maxHp: id === 0 ? 220 : 205,
   stamina: 100,
   maxStamina: 100,
   posture: 100,
@@ -40,7 +40,7 @@ const INITIAL_HUD: HudSnapshot = {
   cameraStyle: 'duel',
   stage: 'courtyard',
   roundNumber: 1,
-  roundTimer: 99,
+  roundTimer: 120,
   roundsToWin: 2,
   p1: makeInitialFighter(0),
   p2: makeInitialFighter(1),
