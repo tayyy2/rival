@@ -16,7 +16,7 @@ export class GameLoop {
   private readonly maxDt: number;
   private readonly cb: GameLoopCallbacks;
 
-  constructor(isSoftwareGl: boolean, cb: GameLoopCallbacks, maxDt = 0.033) {
+  constructor(isSoftwareGl: boolean, cb: GameLoopCallbacks, maxDt = 0.05) {
     this.isSoftwareGl = isSoftwareGl;
     this.cb = cb;
     this.maxDt = maxDt;

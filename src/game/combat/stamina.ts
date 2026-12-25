@@ -1,5 +1,6 @@
 import { FIGHTER_PROFILES } from '../types';
 import { Fighter } from '../entities/player';
+import { getTrait } from './traits';
 
 export interface StaminaCallbacks {
   onExhausted: (f: Fighter) => void;
@@ -10,7 +11,8 @@ export interface StaminaCallbacks {
  * Spends stamina for attacks, dodges, or feints.
  * Punishes mindless button-mashing with a clear exhaustion window when stamina drops too low.
  */
-export function spendStamina(f: Fighter, cost: number, cb: StaminaCallbacks): boolean {
+export function spendStamina(f: Fighter, baseCost: number, cb: StaminaCallbacks): boolean {
+  const cost = baseCost * (getTrait(f.fighterClass).staminaCost ?? 1);
   if (f.exhaustedTimer > 0) {
     cb.onExhausted(f);
     return false;

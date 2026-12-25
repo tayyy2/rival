@@ -1,3 +1,6 @@
+import { FLASH } from '../combat/movement';
+import { Reaction, createReaction } from '../combat/reaction';
+import { getTrait } from '../combat/traits';
 import {
   AttackDef,
   FIGHTER_PROFILES,
@@ -6,6 +9,7 @@ import {
   InputBinding,
 } from '../types';
 import { ActiveRagdoll } from '../physics/ragdoll';
+import { WeaponTrace } from '../physics/weaponContact';
 import { StickmanVisualRig } from '../rendering/stickmanMesh';
 import { ArenaTextures } from '../rendering/textures';
 import { getWeaponSpec } from '../weapons/definitions';
@@ -19,6 +23,22 @@ export interface Fighter {
   z: number;
   vx: number;
   vz: number;
+  /** Height of the feet above the ground. */
+  y: number;
+  vy: number;
+  airborne: boolean;
+  airAttackUsed: boolean;
+  /** Jumps left before landing. */
+  airJumps: number;
+  /** Falling slowly on open wings after an air jump. */
+  gliding: boolean;
+  /** Seconds of burning left, and the health it still takes. */
+  burnTimer: number;
+  burnRate: number;
+  burnDebt: number;
+  /** Swing that has already set the ground alight. */
+  scorched: AttackDef | null;
+  landTimer: number;
   yaw: number;
   hp: number;
   maxHp: number;
@@ -37,6 +57,8 @@ export interface Fighter {
   hitFlash: number;
   guardFactor: number;
   parryWindow: number;
+  /** Seconds since the parry was pressed; early contact is a perfect parry. */
+  parryAge: number;
   parryCooldown: number;
   parryFlash: number;
   /** Tracks consecutive whiffed parries so players cannot mash parry without penalty. */
@@ -48,13 +70,42 @@ export interface Fighter {
   dodgeDirX: number;
   dodgeDirZ: number;
   postDodgeWindow: number;
+  blinkTimer: number;
+  /** Time until the next blink charge is back. */
+  blinkCooldown: number;
+  blinkCharges: number;
+  blinkDirX: number;
+  blinkDirZ: number;
+  blinkDistance: number;
+  flashCharges: number;
+  /** Progress towards the next flash charge. */
+  flashTimer: number;
+  prevGuardHeld: boolean;
+  sprinting: boolean;
+  prevMoving: boolean;
   staggerTimer: number;
   ragdollTimer: number;
   recoverTimer: number;
+  reaction: Reaction;
+  /** Already struck once while knocked down; no more until they are up again. */
+  juggled: boolean;
+  /** Runs after jumping over a strike; an air attack in that time hits harder. */
+  leaptTimer: number;
+  /** 'held' is the victim's side of a throw, the rest are the thrower's. */
+  throwState: 'reach' | 'hold' | 'release' | 'miss' | 'held' | null;
+  throwTime: number;
+  throwBreak: boolean;
   dead: boolean;
   victory: boolean;
   attack: AttackDef | null;
   attackTime: number;
+  /** Holding a heavy attack back, and for how many seconds. */
+  charging: boolean;
+  charge: number;
+  /** Way round the opponent for a circling heavy, +1 = to the fighter's right. */
+  sideStep: 1 | -1;
+  aiCharge: number;
+  weaponTrace: WeaponTrace;
   didHitThisSwing: boolean;
   /** True after an attack passes its active window without connecting (Punish vulnerable!). */
   whiffRecovering: boolean;
@@ -64,7 +115,7 @@ export interface Fighter {
   comboCount: number;
   comboTimer: number;
   lastMoveName: string;
-  // Ultimate aim snapshot so targeted sky-lances / fissures are dodgeable
+  // Where an ultimate was aimed when it began, so it can be dodged
   ultAimX: number;
   ultAimZ: number;
   ultYaw: number;
@@ -74,6 +125,7 @@ export interface Fighter {
   aiGuardTimer: number;
   aiWantAttack: boolean;
   aiFeintTimer: number;
+  aiEvade: boolean;
   // Match stats
   totalDamageDealt: number;
   totalParries: number;
@@ -126,6 +178,17 @@ export function createFighter(
     z: 0,
     vx: 0,
     vz: 0,
+    y: 0,
+    vy: 0,
+    airborne: false,
+    airAttackUsed: false,
+    airJumps: getTrait(fighterClass).airJumps ?? 0,
+    gliding: false,
+    burnTimer: 0,
+    burnRate: 0,
+    burnDebt: 0,
+    scorched: null,
+    landTimer: 0,
     yaw: startYaw,
     hp: profile.maxHp,
     maxHp: profile.maxHp,
@@ -144,6 +207,7 @@ export function createFighter(
     hitFlash: 0,
     guardFactor: 0,
     parryWindow: 0,
+    parryAge: 99,
     parryCooldown: 0,
     parryFlash: 0,
     parrySpamCount: 0,
@@ -154,13 +218,35 @@ export function createFighter(
     dodgeDirX: 0,
     dodgeDirZ: 0,
     postDodgeWindow: 0,
+    blinkTimer: 0,
+    blinkCooldown: 0,
+    blinkCharges: getTrait(fighterClass).blinkCharges ?? 1,
+    blinkDirX: 0,
+    blinkDirZ: 0,
+    blinkDistance: 0,
+    flashCharges: FLASH.charges,
+    flashTimer: 0,
+    prevGuardHeld: false,
+    sprinting: false,
+    prevMoving: false,
     staggerTimer: 0,
     ragdollTimer: 0,
     recoverTimer: 0,
+    reaction: createReaction(),
+    juggled: false,
+    leaptTimer: 0,
+    throwState: null,
+    throwTime: 0,
+    throwBreak: false,
     dead: false,
     victory: false,
     attack: null,
     attackTime: 0,
+    charging: false,
+    charge: 0,
+    sideStep: 1,
+    aiCharge: 0,
+    weaponTrace: new WeaponTrace(),
     didHitThisSwing: false,
     whiffRecovering: false,
     multiHitIdx: 0,
@@ -177,6 +263,7 @@ export function createFighter(
     aiGuardTimer: 0,
     aiWantAttack: false,
     aiFeintTimer: 0,
+    aiEvade: false,
     totalDamageDealt: 0,
     totalParries: 0,
     maxCombo: 0,
@@ -188,6 +275,23 @@ export function resetFighterForRound(f: Fighter, startX: number, startYaw: numbe
   f.z = 0;
   f.vx = 0;
   f.vz = 0;
+  f.y = 0;
+  f.vy = 0;
+  f.airborne = false;
+  f.airAttackUsed = false;
+  f.airJumps = getTrait(f.fighterClass).airJumps ?? 0;
+  f.gliding = false;
+  f.burnTimer = 0;
+  f.burnDebt = 0;
+  f.landTimer = 0;
+  f.blinkTimer = 0;
+  f.blinkCooldown = 0;
+  f.blinkCharges = getTrait(f.fighterClass).blinkCharges ?? 1;
+  f.flashCharges = FLASH.charges;
+  f.flashTimer = 0;
+  f.prevGuardHeld = false;
+  f.sprinting = false;
+  f.prevMoving = false;
   f.yaw = startYaw;
   f.hp = f.maxHp;
   f.stamina = f.maxStamina;
@@ -198,12 +302,15 @@ export function resetFighterForRound(f: Fighter, startX: number, startYaw: numbe
   f.victory = false;
   f.attack = null;
   f.attackTime = 0;
+  f.charging = false;
+  f.charge = 0;
   f.didHitThisSwing = false;
   f.whiffRecovering = false;
   f.dodgeTimer = 0;
   f.iframes = 0;
   f.guardFactor = 0;
   f.parryWindow = 0;
+  f.parryAge = 99;
   f.parryCooldown = 0;
   f.parryFlash = 0;
   f.parrySpamCount = 0;
@@ -212,6 +319,12 @@ export function resetFighterForRound(f: Fighter, startX: number, startYaw: numbe
   f.staggerTimer = 0;
   f.ragdollTimer = 0;
   f.recoverTimer = 0;
+  f.reaction.kind = 'none';
+  f.juggled = false;
+  f.leaptTimer = 0;
+  f.throwState = null;
+  f.throwTime = 0;
+  f.throwBreak = false;
   f.hitFlash = 0;
   f.comboStep = 0;
   f.comboCount = 0;

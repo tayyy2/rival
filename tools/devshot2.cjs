@@ -1,0 +1,12 @@
+const {spawn}=require('child_process'),fs=require('fs');const S=__dirname.replace(/\\/g,'/');
+const p=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--user-data-dir='+S+'/prof/dev','--remote-debugging-port=9339','--window-size=1600,900','--no-first-run','--mute-audio','--use-angle=d3d11','--enable-gpu','--ignore-gpu-blocklist','about:blank'],{stdio:'ignore'});
+const w=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{let t;for(let i=0;i<40&&!t;i++){await w(250);try{t=(await(await fetch('http://127.0.0.1:9339/json')).json()).find(x=>x.type==='page')}catch{}}
+const ws=new WebSocket(t.webSocketDebuggerUrl);await new Promise(r=>ws.onopen=r);let id=0;const cb={};
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id)cb[m.id]?.(m.result);else if(m.method==='Runtime.exceptionThrown')console.log('EXC',m.params.exceptionDetails.exception?.description?.slice(0,400));else if(m.method==='Runtime.consoleAPICalled'&&/error|warn/.test(m.params.type))console.log(m.params.type,m.params.args.map(a=>a.value||a.description).join(' ').slice(0,300));else if(m.method==='Network.responseReceived'&&m.params.response.status>=400)console.log(m.params.response.status,m.params.response.url)};
+const c=(method,params={})=>new Promise(r=>{cb[++id]=r;ws.send(JSON.stringify({id,method,params}))});
+const shot=async n=>fs.writeFileSync(S+'/shots/'+n,Buffer.from((await c('Page.captureScreenshot',{format:'jpeg',quality:85})).data,'base64'));
+await c('Runtime.enable');await c('Network.enable');await c('Page.enable');await c('Page.navigate',{url:'http://localhost:3000/'});await w(9000);for(const n of ["Triton","Kagu"]){await c("Runtime.evaluate",{expression:`(()=>{const l=[...document.querySelectorAll("button")].filter(b=>(b.dataset.name||b.innerText.trim())==="${n}");l[${n==="Triton"?0:1}]?.click()})()`});}await w(5000);await shot("dev1.jpg");
+const b=await c('Runtime.evaluate',{returnByValue:true,expression:"[...document.querySelectorAll('button')].map(b=>b.innerText.replace(/\\n/g,' ')).join(' | ')"});console.log(b.result.value);
+const k=await c('Runtime.evaluate',{returnByValue:true,expression:"(()=>{const b=[...document.querySelectorAll('button')].find(b=>/duel|start|fight|play/i.test(b.innerText));b&&b.click();return b&&b.innerText})()"});console.log('clicked',k.result.value);await w(9000);await shot('dev2.jpg');
+spawn('taskkill',['/PID',String(p.pid),'/T','/F'],{stdio:'ignore'})})();setTimeout(()=>{spawn('taskkill',['/PID',String(p.pid),'/T','/F']);setTimeout(()=>process.exit(),500)},45000).unref();

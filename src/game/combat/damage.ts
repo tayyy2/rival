@@ -1,7 +1,13 @@
 import { AttackDef, FIGHTER_PROFILES } from '../types';
 import { Fighter } from '../entities/player';
+import { isFacing } from './movement';
+import { addFocus } from './focus';
+import { traitDamage } from './traits';
 
-export type HitTag = 'NORMAL' | 'COUNTER' | 'PUNISH' | 'RIPOSTE' | 'BREAK';
+/** One place to set how long rounds last. */
+export const DAMAGE_SCALE = 0.82;
+
+export type HitTag = 'NORMAL' | 'BACKSTAB' | 'JUGGLE' | 'LEAP STRIKE' | 'AIR HIT' | 'COUNTER' | 'PUNISH' | 'RIPOSTE' | 'BREAK';
 
 export interface DamageCalculation {
   damage: number;
@@ -13,13 +19,19 @@ export interface DamageCalculation {
  * Computes PvP hit damage rewarding timing reads:
  * - COUNTER (+20%): intercepting an opponent during their attack windup
  * - PUNISH  (+25%): hitting an opponent stuck in whiff recovery after missing a swing
+ * - BACKSTAB (+25%): striking an opponent who is turned away, e.g. after blinking past them
+ * - LEAP STRIKE (+35%): coming down on an opponent whose swing was just jumped over
+ * - JUGGLE (-50%): one extra hit on an opponent who is already knocked down
+ * - AIR HIT (+15%): catching a jumping opponent
  * - RIPOSTE (+20%): punishing a staggered / parried opponent
  */
 export function calculateHitDamage(
   att: Fighter,
   def: Fighter,
   atk: AttackDef,
-  baseDamageOverride?: number
+  baseDamageOverride?: number,
+  /** 0 = point blank, 1 = the very tip of the weapon's reach. */
+  reachUsed = 0
 ): DamageCalculation {
   const attProf = FIGHTER_PROFILES[att.fighterClass];
   const comboMul = 1 + Math.min(att.comboCount, 18) * 0.02;
@@ -36,7 +48,13 @@ export function calculateHitDamage(
   let poiseMul = 1.0;
   let tag: HitTag = 'NORMAL';
 
-  if (atk.id === 'riposte') {
+  const fromBehind = !isFacing(def, att.x, att.z);
+
+  if (def.ragdollTimer > 0) {
+    readMul = 0.5;
+    poiseMul = 0;
+    tag = 'JUGGLE';
+  } else if (atk.id === 'riposte') {
     readMul = 1.2;
     poiseMul = 1.15;
     tag = 'RIPOSTE';
@@ -44,6 +62,18 @@ export function calculateHitDamage(
     readMul = 1.2;
     poiseMul = 1.1;
     tag = 'COUNTER';
+  } else if (att.leaptTimer > 0 && (atk.id === 'air_light' || atk.id === 'air_heavy')) {
+    readMul = 1.35;
+    poiseMul = 1.6;
+    tag = 'LEAP STRIKE';
+  } else if (fromBehind) {
+    readMul = 1.25;
+    poiseMul = 1.3;
+    tag = 'BACKSTAB';
+  } else if (def.airborne) {
+    readMul = 1.15;
+    poiseMul = 1.3;
+    tag = 'AIR HIT';
   } else if (isWhiffPunish) {
     readMul = 1.25;
     poiseMul = 1.25;
@@ -55,7 +85,8 @@ export function calculateHitDamage(
   }
 
   const baseDmg = baseDamageOverride !== undefined ? baseDamageOverride : atk.damage;
-  const damage = Math.round(baseDmg * attProf.damageMul * comboMul * readMul);
+  const trait = traitDamage(att, def, atk, tag === 'BACKSTAB', reachUsed);
+  const damage = Math.max(1, Math.round(baseDmg * DAMAGE_SCALE * attProf.damageMul * comboMul * readMul * trait));
   const poiseDamage = atk.poiseDamage * attProf.poiseMul * poiseMul;
 
   return { damage, poiseDamage, tag };
@@ -85,8 +116,8 @@ export function applyBladeClash(a: Fighter, b: Fighter): { nx: number; nz: numbe
   a.vz = -nz * 5.8;
   b.vx = nx * 5.8;
   b.vz = nz * 5.8;
-  a.focus = Math.min(a.maxFocus, a.focus + 8);
-  b.focus = Math.min(b.maxFocus, b.focus + 8);
+  addFocus(a, 8);
+  addFocus(b, 8);
 
   return { nx, nz };
 }

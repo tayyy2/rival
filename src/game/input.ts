@@ -7,34 +7,70 @@ export interface FighterInput {
   camPitchDelta: number;
   lightPressed: boolean;
   heavyPressed: boolean;
+  heavyHeld: boolean;
   dodgePressed: boolean;
+  jumpPressed: boolean;
   guardHeld: boolean;
+  sprintHeld: boolean;
   parryPressed: boolean;
   ultimatePressed: boolean;
 }
+
+export function emptyInput(): FighterInput {
+  return {
+    moveX: 0,
+    moveY: 0,
+    camYawDelta: 0,
+    camPitchDelta: 0,
+    lightPressed: false,
+    heavyPressed: false,
+    heavyHeld: false,
+    dodgePressed: false,
+    jumpPressed: false,
+    guardHeld: false,
+    sprintHeld: false,
+    parryPressed: false,
+    ultimatePressed: false,
+  };
+}
+
+/** Connected pads in the order that pad0 / pad1 refer to. */
+export function connectedPads(): Gamepad[] {
+  const pads: Gamepad[] = [];
+  for (const p of navigator.getGamepads?.() ?? []) if (p?.connected) pads.push(p);
+  return pads;
+}
+
+export function padButtonDown(gp: Gamepad, i: number): boolean {
+  const b = gp.buttons[i];
+  return !!b && (b.pressed || b.value > 0.45);
+}
+
+type BufferedAction = 'light' | 'heavy' | 'dodge' | 'jump' | 'parry' | 'ultimate';
 
 class ActionBuffer {
   public light = 0;
   public heavy = 0;
   public dodge = 0;
+  public jump = 0;
   public parry = 0;
   public ultimate = 0;
-  public lastGuard = false;
   private readonly dur = 0.19;
 
   public tick(dt: number): void {
     this.light = Math.max(0, this.light - dt);
     this.heavy = Math.max(0, this.heavy - dt);
     this.dodge = Math.max(0, this.dodge - dt);
+    this.jump = Math.max(0, this.jump - dt);
     this.parry = Math.max(0, this.parry - dt);
     this.ultimate = Math.max(0, this.ultimate - dt);
   }
 
-  public trigger(kind: 'light' | 'heavy' | 'dodge' | 'parry' | 'ultimate'): void {
+  public trigger(kind: BufferedAction): void {
     this[kind] = this.dur;
   }
 
-  public consume(kind: 'light' | 'heavy' | 'dodge' | 'parry' | 'ultimate'): boolean {
+  public consume(kind: BufferedAction): boolean {
     if (this[kind] > 0) {
       this[kind] = 0;
       return true;
@@ -46,6 +82,7 @@ class ActionBuffer {
     this.light = 0;
     this.heavy = 0;
     this.dodge = 0;
+    this.jump = 0;
     this.parry = 0;
     this.ultimate = 0;
   }
@@ -54,6 +91,7 @@ class ActionBuffer {
 export class LocalInputRouter {
   private heldKeys = new Set<string>();
   private draggingLook = false;
+  private heavyMouseDown = false;
   private lastPtrX = 0;
   private lastPtrY = 0;
   private pendMouseX = 0;
@@ -71,6 +109,9 @@ export class LocalInputRouter {
   private canvas: HTMLElement | null = null;
   private allowPointerLock = false;
   private isLocal2P = false;
+  private notifiedPadCount = 0;
+  /** Polling catches pads that Chrome reveals without a connect event. */
+  public onPadCountChange: (() => void) | null = null;
 
   private onKeyDownBound: (e: KeyboardEvent) => void;
   private onKeyUpBound: (e: KeyboardEvent) => void;
@@ -159,7 +200,17 @@ export class LocalInputRouter {
     this.pausePressed = false;
   }
 
-  public consume(binding: InputBinding, kind: 'light' | 'heavy' | 'dodge' | 'parry' | 'ultimate'): boolean {
+  /** Forgets buffered presses and pad buttons already down, so a menu press is not also a fight action. */
+  public swallowHeld(): void {
+    this.clearAll();
+    this.pollGamepads();
+    for (let pi = 0; pi < 2; pi++) {
+      const gp = this.cachedPads[pi];
+      this.prevPadBtns[pi] = gp ? gp.buttons.map((_, i) => padButtonDown(gp, i)) : [];
+    }
+  }
+
+  public consume(binding: InputBinding, kind: BufferedAction): boolean {
     if (binding === 'kbm') return this.bufKbm.consume(kind);
     if (binding === 'arrows') return this.bufArrows.consume(kind);
     if (binding === 'pad0') return this.bufPad[0].consume(kind);
@@ -186,16 +237,7 @@ export class LocalInputRouter {
   }
 
   private pollGamepads(): void {
-    this.cachedPads.length = 0;
-    const raw = navigator.getGamepads?.();
-    if (!raw) {
-      this.gamepadCount = 0;
-      return;
-    }
-    for (let i = 0; i < raw.length; i++) {
-      const p = raw[i];
-      if (p && p.connected) this.cachedPads.push(p);
-    }
+    this.cachedPads = connectedPads();
     this.gamepadCount = this.cachedPads.length;
   }
 
@@ -212,27 +254,22 @@ export class LocalInputRouter {
       if (e.code === 'Escape') {
         this.pausePressed = true;
       }
-      // P1 / KBM actions (F/G/H or J/K/L work smoothly!)
+      // P1 / KBM actions (F/G/V or J/K/L; guard is held, see sample())
       if (e.code === 'KeyF' || e.code === 'KeyJ') this.bufKbm.trigger('light');
       if (e.code === 'KeyG' || e.code === 'KeyK') this.bufKbm.trigger('heavy');
-      if (e.code === 'KeyC' || e.code === 'KeyH') this.bufKbm.trigger('parry');
-      if (e.code === 'Space' || e.code === 'ShiftLeft') this.bufKbm.trigger('dodge');
+      if (e.code === 'KeyV' || e.code === 'KeyL') this.bufKbm.trigger('parry');
+      if (e.code === 'Space') this.bufKbm.trigger('jump');
+      if (e.code === 'ShiftLeft') this.bufKbm.trigger('dodge');
       if (e.code === 'KeyR' || e.code === 'KeyQ' || e.code === 'KeyE') this.bufKbm.trigger('ultimate');
 
       // P2 Keyboard backup actions (Arrows + Numpad / I-O-P-Enter)
       if (e.code === 'KeyI' || e.code === 'Numpad1') this.bufArrows.trigger('light');
       if (e.code === 'KeyO' || e.code === 'Numpad2') this.bufArrows.trigger('heavy');
-      if (e.code === 'KeyP' || e.code === 'Numpad3') this.bufArrows.trigger('parry');
-      if (e.code === 'Enter' || e.code === 'ShiftRight' || e.code === 'Numpad0') {
-        this.bufArrows.trigger('dodge');
-      }
+      if (e.code === 'BracketLeft' || e.code === 'Numpad5') this.bufArrows.trigger('parry');
+      if (e.code === 'Enter' || e.code === 'Numpad0') this.bufArrows.trigger('jump');
+      if (e.code === 'ShiftRight' || e.code === 'NumpadDecimal') this.bufArrows.trigger('dodge');
       if (e.code === 'KeyU' || e.code === 'Numpad4' || e.code === 'Slash') {
         this.bufArrows.trigger('ultimate');
-      }
-
-      // In 1P vs CPU, Arrow Keys also map to P1 convenience!
-      if (!this.isLocal2P) {
-        if (e.code === 'KeyL') this.bufKbm.trigger('parry');
       }
     }
     this.heldKeys.add(e.code);
@@ -245,6 +282,7 @@ export class LocalInputRouter {
   private onBlur(): void {
     this.heldKeys.clear();
     this.draggingLook = false;
+    this.heavyMouseDown = false;
   }
 
   private onMouseDown(e: MouseEvent): void {
@@ -258,11 +296,13 @@ export class LocalInputRouter {
       this.bufKbm.trigger('light');
     } else if (e.button === 2) {
       this.bufKbm.trigger('heavy');
+      this.heavyMouseDown = true;
     }
   }
 
   private onMouseUp(e: MouseEvent): void {
     if (e.button === 0) this.draggingLook = false;
+    if (e.button === 2) this.heavyMouseDown = false;
   }
 
   private onMouseMove(e: MouseEvent): void {
@@ -285,6 +325,10 @@ export class LocalInputRouter {
     this.bufPad[1].tick(dt);
 
     this.pollGamepads();
+    if (this.gamepadCount !== this.notifiedPadCount) {
+      this.notifiedPadCount = this.gamepadCount;
+      this.onPadCountChange?.();
+    }
     const pads = this.cachedPads;
 
     for (let pi = 0; pi < 2; pi++) {
@@ -296,14 +340,16 @@ export class LocalInputRouter {
       const prev = this.prevPadBtns[pi];
       const buf = this.bufPad[pi];
       const btns = gp.buttons;
-      const pressed = (i: number) => !!(btns[i]?.pressed || (btns[i]?.value ?? 0) > 0.45);
+      const pressed = (i: number) => padButtonDown(gp, i);
       const just = (i: number) => pressed(i) && !prev[i];
 
       if (just(2)) buf.trigger('light'); // X / Square
-      if (just(3) || just(7)) buf.trigger('heavy'); // Y / Triangle / RT
-      if (just(0) || just(1)) buf.trigger('dodge'); // A / B
-      if (just(4) || just(6)) buf.trigger('parry'); // LB / LT
-      if (just(5)) buf.trigger('ultimate'); // RB / R1
+      if (just(3)) buf.trigger('heavy'); // Y / Triangle
+      if (just(0)) buf.trigger('jump'); // A / Cross
+      if (just(1)) buf.trigger('dodge'); // B / Circle
+      if (just(4)) buf.trigger('parry'); // LB / L1
+      if (just(6)) buf.trigger('ultimate'); // LT / L2
+      // Held, see sample(): RB / R1 guard, RT / R2 sprint
       if (just(9)) this.pausePressed = true; // Start / Options
 
       for (let i = 0; i < btns.length; i++) prev[i] = pressed(i);
@@ -311,18 +357,7 @@ export class LocalInputRouter {
   }
 
   public sample(binding: InputBinding, dt: number): FighterInput {
-    const empty: FighterInput = {
-      moveX: 0,
-      moveY: 0,
-      camYawDelta: 0,
-      camPitchDelta: 0,
-      lightPressed: false,
-      heavyPressed: false,
-      dodgePressed: false,
-      guardHeld: false,
-      parryPressed: false,
-      ultimatePressed: false,
-    };
+    const empty = emptyInput();
 
     if (binding === 'cpu') return empty;
 
@@ -338,12 +373,7 @@ export class LocalInputRouter {
         mx /= mag;
         my /= mag;
       }
-      const guardHeld =
-        this.heldKeys.has('KeyC') ||
-        this.heldKeys.has('KeyH') ||
-        (!this.isLocal2P && this.heldKeys.has('KeyL'));
-      if (guardHeld && !this.bufKbm.lastGuard) this.bufKbm.trigger('parry');
-      this.bufKbm.lastGuard = guardHeld;
+      const guardHeld = this.heldKeys.has('KeyC') || this.heldKeys.has('KeyH');
 
       const cYaw = -this.pendMouseX * 0.0032;
       const cPitch = -this.pendMouseY * 0.0024;
@@ -355,9 +385,13 @@ export class LocalInputRouter {
         moveY: my,
         camYawDelta: cYaw,
         camPitchDelta: cPitch,
+        // Holding dodge after the step keeps running
+        sprintHeld: this.heldKeys.has('ShiftLeft'),
         lightPressed: this.bufKbm.light > 0,
         heavyPressed: this.bufKbm.heavy > 0,
+        heavyHeld: this.heldKeys.has('KeyG') || this.heldKeys.has('KeyK') || this.heavyMouseDown,
         dodgePressed: this.bufKbm.dodge > 0,
+        jumpPressed: this.bufKbm.jump > 0,
         guardHeld,
         parryPressed: this.bufKbm.parry > 0,
         ultimatePressed: this.bufKbm.ultimate > 0,
@@ -377,16 +411,17 @@ export class LocalInputRouter {
         my /= mag;
       }
       const guardHeld = this.heldKeys.has('KeyP') || this.heldKeys.has('Numpad3');
-      if (guardHeld && !this.bufArrows.lastGuard) this.bufArrows.trigger('parry');
-      this.bufArrows.lastGuard = guardHeld;
       return {
         moveX: mx,
         moveY: my,
         camYawDelta: 0,
         camPitchDelta: 0,
+        sprintHeld: this.heldKeys.has('ShiftRight') || this.heldKeys.has('NumpadDecimal'),
         lightPressed: this.bufArrows.light > 0,
         heavyPressed: this.bufArrows.heavy > 0,
+        heavyHeld: this.heldKeys.has('KeyO') || this.heldKeys.has('Numpad2'),
         dodgePressed: this.bufArrows.dodge > 0,
+        jumpPressed: this.bufArrows.jump > 0,
         guardHeld,
         parryPressed: this.bufArrows.parry > 0,
         ultimatePressed: this.bufArrows.ultimate > 0,
@@ -403,6 +438,13 @@ export class LocalInputRouter {
     let my = -dz(gp.axes[1] ?? 0);
     const rx = dz(gp.axes[2] ?? 0);
     const ry = dz(gp.axes[3] ?? 0);
+    const pressed = (i: number) => padButtonDown(gp, i);
+    const dx = Number(pressed(15)) - Number(pressed(14));
+    const dy = Number(pressed(12)) - Number(pressed(13));
+    if (dx || dy) {
+      mx = dx;
+      my = dy;
+    }
     const mag = Math.hypot(mx, my);
     if (mag > 1) {
       mx /= mag;
@@ -410,20 +452,19 @@ export class LocalInputRouter {
     }
 
     const buf = this.bufPad[idx];
-    const btns = gp.buttons;
-    const pressed = (i: number) => !!(btns[i]?.pressed || (btns[i]?.value ?? 0) > 0.45);
-    const guardHeld = pressed(4) || pressed(6);
-    if (guardHeld && !buf.lastGuard) buf.trigger('parry');
-    buf.lastGuard = guardHeld;
+    const guardHeld = pressed(5); // RB / R1
 
     return {
       moveX: mx,
       moveY: my,
       camYawDelta: -rx * dt * 2.8,
       camPitchDelta: -ry * dt * 1.9,
+      sprintHeld: pressed(7), // RT / R2
       lightPressed: buf.light > 0,
       heavyPressed: buf.heavy > 0,
+      heavyHeld: pressed(3), // Y / Triangle
       dodgePressed: buf.dodge > 0,
+      jumpPressed: buf.jump > 0,
       guardHeld,
       parryPressed: buf.parry > 0,
       ultimatePressed: buf.ultimate > 0,

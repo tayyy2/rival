@@ -1,14 +1,25 @@
 import * as THREE from 'three';
 import { FIGHTER_PROFILES, FighterClass } from '../types';
 import { ActiveRagdoll, BONE } from '../physics/ragdoll';
+import { getWeaponSpec } from '../weapons/definitions';
+import { MOVESETS } from '../animation/movesets';
+import { GripState, Pair, Strike } from '../animation/poseTrack';
+import { HumanRig, loadHumanModel } from './humanRig';
+import { SwingTrail } from './swingTrail';
+import { WeaponProp, loadShieldProp, loadWeaponProp } from './weaponProps';
 
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
+/** Share of the blade, from the hilt, that leaves no streak. */
+const TRAIL_FROM = 0.55;
 const _mid = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _zAxis = new THREE.Vector3(0, 0, 1);
 const _fwd = new THREE.Vector3();
+const _shieldUp = new THREE.Vector3();
+const _shieldSide = new THREE.Vector3();
+const _shieldQuat = new THREE.Quaternion();
 const _right = new THREE.Vector3();
 const _mat = new THREE.Matrix4();
 
@@ -64,12 +75,14 @@ export class StickmanVisualRig {
   public shieldMesh: THREE.Group;
   public shieldGlowMat: THREE.MeshStandardMaterial | null = null;
   public weaponGroup: THREE.Group;
+  /** Second weapon of a pair, in the left hand. */
+  public readonly offhandGroup = new THREE.Group();
   public weaponGlowMat: THREE.MeshStandardMaterial;
   public weaponTipWorld = new THREE.Vector3();
   public weaponBaseWorld = new THREE.Vector3();
   public telegraphRing: THREE.Mesh;
   public telegraphMat: THREE.MeshBasicMaterial;
-  public trailMesh: THREE.Mesh;
+  public readonly trailGroup = new THREE.Group();
   public scarfMesh: THREE.Mesh | null = null;
 
   private limbs: LimbVisual[] = [];
@@ -86,17 +99,26 @@ export class StickmanVisualRig {
   private bodyMaterials: THREE.MeshStandardMaterial[] = [];
   private baseEmissives: THREE.Color[] = [];
   private baseWeaponEmissive: number;
-  private trailHistory: { base: THREE.Vector3; tip: THREE.Vector3 }[] = [];
-  private trailGeo: THREE.BufferGeometry;
-  private trailMat: THREE.MeshBasicMaterial;
-  private trailAlpha = 0;
+  private readonly trails: SwingTrail[];
+  private readonly pair: Pair | undefined;
+  private strike: Strike = 'right';
   private weaponLength: number;
   private scale: number;
   private hasEnergyShield: boolean;
   private disposables: { dispose: () => void }[] = [];
+  private human: HumanRig | null = null;
+  private leftGripBack = 0;
+  private leftGripFront = 0;
+  private maxLeftGrip = 0.45;
+  private readonly props: WeaponProp[] = [];
+  private isDisposed = false;
+  private woodMat: THREE.MeshStandardMaterial;
+  /** Resolves once the realistic model is in place (or its download failed and the built-in body is shown). */
+  public readonly ready: Promise<void>;
 
   constructor(opts: StickmanRigOptions) {
     this.scale = opts.scale;
+    this.pair = MOVESETS[opts.fighterClass].pair;
     const s = opts.scale;
     const isP1 = opts.playerSlot === 0;
     const teamColor = isP1 ? 0x2de1c2 : 0xf05d4f;
@@ -222,6 +244,16 @@ export class StickmanVisualRig {
             scarf: isP1 ? 0x2ba895 : 0xc95f32,
             metalArmor: 0.35,
           };
+        case 'asura':
+        case 'reaper':
+        case 'berserker':
+        case 'anubis':
+        case 'poseidon':
+        case 'surtr':
+        case 'raijin':
+        case 'fujin':
+        case 'gaia':
+        case 'valkyrie':
         case 'dragoon':
           return {
             cloth: isP1 ? 0x1c3148 : 0x3c1f2b,
@@ -298,6 +330,7 @@ export class StickmanVisualRig {
       roughness: 0.66,
       metalness: 0.04,
     });
+    this.woodMat = woodMat;
     const hairMat = new THREE.MeshStandardMaterial({
       color: isP1 ? 0x1e1a18 : 0x151213,
       roughness: 0.72,
@@ -1166,7 +1199,7 @@ export class StickmanVisualRig {
       }
       this.headGroup.add(hat);
       this.disposables.push(hatGeo, hatMat, beadGeo);
-    } else if (opts.fighterClass === 'dragoon') {
+    } else if (opts.fighterClass === 'dragoon' || opts.fighterClass === 'valkyrie') {
       // Sleek dragon-crested helm with swept wing fins (ExtrudeGeometry)
       const helmGeo = new THREE.SphereGeometry(0.145 * s, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.62);
       const helm = new THREE.Mesh(helmGeo, armorMat);
@@ -1360,7 +1393,7 @@ export class StickmanVisualRig {
       r2.position.y = -0.32 * s;
       this.weaponGroup.add(shaft, cTop, cBot, r1, r2);
       this.disposables.push(shaftGeo, capGeo, ringBGeo);
-    } else if (opts.fighterClass === 'dragoon') {
+    } else if (opts.fighterClass === 'dragoon' || opts.fighterClass === 'valkyrie') {
       // Ornate Dragon Halberd: spear point + crescent axe blade + back spike
       this.weaponLength = 1.68 * s;
       const shaftGeo = new THREE.CylinderGeometry(0.026 * s, 0.024 * s, 1.98 * s, 10);
@@ -1434,7 +1467,7 @@ export class StickmanVisualRig {
       this.weaponGroup.add(hilt, pommel, tsuba, habaki, blade);
       this.disposables.push(hiltGeo, pommelGeo, tsubaGeo, habakiGeo, bladeGeo);
     }
-    this.group.add(this.weaponGroup);
+    this.group.add(this.weaponGroup, this.offhandGroup);
 
     // --- 6. SHIELD ASSEMBLY ---
     this.shieldMesh = new THREE.Group();
@@ -1519,31 +1552,8 @@ export class StickmanVisualRig {
     this.group.add(this.ringMesh);
     this.disposables.push(ringGeo, this.ringMat);
 
-    // 18-segment glowing slash crescent ribbon trail
-    const segs = 18;
-    for (let i = 0; i < segs; i++) {
-      this.trailHistory.push({ base: new THREE.Vector3(), tip: new THREE.Vector3() });
-    }
-    this.trailGeo = new THREE.BufferGeometry();
-    const verts = new Float32Array(segs * 2 * 3);
-    const indices: number[] = [];
-    for (let i = 0; i < segs - 1; i++) {
-      const a = i * 2;
-      indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-    }
-    this.trailGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-    this.trailGeo.setIndex(indices);
-    this.trailMat = new THREE.MeshBasicMaterial({
-      color: teamColor,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    this.trailMesh = new THREE.Mesh(this.trailGeo, this.trailMat);
-    this.trailMesh.frustumCulled = false;
-    this.disposables.push(this.trailGeo, this.trailMat);
+    this.trails = [new SwingTrail(teamColor), new SwingTrail(teamColor)];
+    this.trailGroup.add(...this.trails.map((trail) => trail.mesh));
 
     // Flowing 8-node Verlet cloth scarf ribbon
     if (prof.hasScarf) {
@@ -1567,6 +1577,73 @@ export class StickmanVisualRig {
       this.scarfMesh.frustumCulled = false;
       this.disposables.push(scGeo, scMat);
     }
+
+    const weapon = getWeaponSpec(opts.fighterClass);
+    this.leftGripBack = weapon.twoHanded ? weapon.leftGripBack : 0;
+    this.leftGripFront = weapon.leftGripFront;
+    this.setBuiltInBodyVisible(false);
+    this.ready = this.loadRealisticModels(opts, accentMat);
+  }
+
+  private setBuiltInBodyVisible(visible: boolean): void {
+    for (const l of this.limbs) l.mesh.visible = visible;
+    for (const j of this.joints) j.visible = visible;
+    for (const g of [this.footLGroup, this.footRGroup, this.handLGroup, this.handRGroup, this.headGroup]) g.visible = visible;
+    if (this.scarfMesh) this.scarfMesh.visible = visible;
+  }
+
+  private async loadRealisticModels(opts: StickmanRigOptions, accentMat: THREE.MeshStandardMaterial): Promise<void> {
+    const body = loadHumanModel(opts.fighterClass).then((source) => {
+      if (this.isDisposed) return;
+      this.human = new HumanRig(source, opts.fighterClass, opts.playerSlot, opts.scale);
+      this.group.add(this.human.root);
+      // The built-in weapon (shown until the real model arrives) switches from class colours to plain steel and aged wood
+      this.weaponGlowMat.color.setHex(0xb9bec4);
+      this.woodMat.color.setHex(0x7d6a58);
+      accentMat.color.setHex(0x8c7a52);
+    });
+    const arm = async (hand: THREE.Group) => {
+      const prop = await loadWeaponProp(opts.fighterClass, opts.scale);
+      hand.clear();
+      if (!prop) return;
+      if (this.isDisposed) {
+        prop.material?.dispose();
+        return;
+      }
+      hand.add(prop.object);
+      this.weaponLength = prop.tip;
+      this.leftGripBack = Math.min(this.leftGripBack, prop.maxLeftGrip);
+      this.maxLeftGrip = prop.maxLeftGrip;
+      this.props.push(prop);
+    };
+    const weapon = arm(this.weaponGroup);
+    const offhand = this.pair === 'twin' ? arm(this.offhandGroup) : Promise.resolve();
+    const shield = opts.fighterClass === 'warden'
+      ? loadShieldProp(opts.scale).then((prop) => {
+          if (this.isDisposed) return;
+          this.shieldMesh.clear();
+          this.shieldMesh.add(prop);
+        })
+      : Promise.resolve();
+
+    const [bodyResult, ...propResults] = await Promise.allSettled([body, weapon, offhand, shield]);
+    for (const res of propResults) if (res.status === 'rejected') console.warn('Weapon model failed to load', res.reason);
+    if (bodyResult.status === 'rejected') {
+      console.warn('Fighter model failed to load, using the built-in body', bodyResult.reason);
+      if (!this.isDisposed) this.setBuiltInBodyVisible(true);
+    }
+  }
+
+  public setBodyVisible(visible: boolean): void {
+    if (this.human) this.human.root.visible = visible;
+    this.weaponGroup.visible = visible;
+    this.offhandGroup.visible = visible;
+    if (!visible) this.shieldMesh.visible = false;
+  }
+
+  /** 0 = wings folded, 1 = fully spread. */
+  public setWings(open: number): void {
+    if (this.human) this.human.wingTarget = open;
   }
 
   public setHitFlash(amount: number, colorHex = 0xffffff): void {
@@ -1579,23 +1656,65 @@ export class StickmanVisualRig {
         m.emissiveIntensity = 0;
       }
     });
+    this.human?.setHitFlash(amount, colorHex);
   }
 
   public setTrail(active: boolean, colorHex: number): void {
-    if (active) {
-      this.trailMat.color.setHex(colorHex);
-      this.trailAlpha = Math.min(0.82, this.trailAlpha + 0.42);
-    } else {
-      this.trailAlpha = Math.max(0, this.trailAlpha - 0.11);
-    }
+    const { strike } = this;
+    const limb = this.pair === 'fists' || strike === 'footL' || strike === 'footR';
+    this.trails[0].fade(active && (limb || strike !== 'left'), colorHex, limb ? 0.6 : 1);
+    this.trails[1].fade(active && !limb && (strike === 'left' || strike === 'both'), colorHex);
   }
 
   public resetTrailAt(x: number, y: number, z: number): void {
-    for (let i = 0; i < this.trailHistory.length; i++) {
-      this.trailHistory[i].base.set(x, y, z);
-      this.trailHistory[i].tip.set(x, y, z);
+    for (const trail of this.trails) trail.reset(_vA.set(x, y, z));
+  }
+
+  /** Holds a weapon in a fist. Leaves its axes in `_right`, `_dir` and `_fwd`. */
+  private placeWeapon(weapon: THREE.Group, grip: THREE.Vector3, dir: THREE.Vector3, edge: THREE.Vector3, slide: number): void {
+    _dir.copy(dir).normalize();
+    _fwd.copy(edge).addScaledVector(_dir, -edge.dot(_dir));
+    if (_fwd.lengthSq() < 0.001) _fwd.set(0, 0, 1).addScaledVector(_dir, -_dir.z);
+    if (_fwd.lengthSq() < 0.001) _fwd.set(1, 0, 0);
+    _fwd.normalize();
+    _right.crossVectors(_dir, _fwd).normalize();
+    weapon.quaternion.setFromRotationMatrix(_mat.makeBasis(_right, _dir, _fwd));
+    weapon.position.copy(grip).addScaledVector(_dir, slide * this.scale);
+  }
+
+  /** Ends of whatever strikes right now, for effects and streaks. */
+  private followStrike(ragdoll: ActiveRagdoll): void {
+    const { pos, strike } = ragdoll;
+    this.strike = strike;
+    const s = this.scale;
+    const kicks = strike === 'footL' || strike === 'footR';
+    const both = strike === 'both';
+    let left = strike === 'left' || strike === 'footL';
+    if (kicks) {
+      const foot = pos[left ? BONE.FT_L : BONE.FT_R];
+      this.weaponBaseWorld.copy(foot).lerp(pos[left ? BONE.KN_L : BONE.KN_R], 0.3);
+      this.weaponTipWorld.subVectors(foot, this.weaponBaseWorld).normalize().multiplyScalar(0.09 * s).add(foot);
+    } else if (this.pair === 'fists') {
+      _fwd.subVectors(pos[BONE.CHEST], pos[BONE.PELVIS]).cross(_dir.subVectors(pos[BONE.SH_R], pos[BONE.SH_L]));
+      if (both) left = _dir.subVectors(pos[BONE.HA_L], pos[BONE.HA_R]).dot(_fwd) < 0;
+      // A punch flies along the forearm, so its streak is as wide as the fist
+      const fist = pos[left ? BONE.HA_L : BONE.HA_R];
+      const thumb = left ? ragdoll.leftDir : ragdoll.weaponDir;
+      this.weaponBaseWorld.copy(fist).addScaledVector(thumb, -0.08 * s);
+      this.weaponTipWorld.copy(fist).addScaledVector(thumb, 0.08 * s);
+    } else {
+      const ends = (group: THREE.Group, base: THREE.Vector3, tip: THREE.Vector3) =>
+        tip.copy(base.copy(group.position)).addScaledVector(_dir.set(0, 1, 0).applyQuaternion(group.quaternion), this.weaponLength);
+      if (this.pair) {
+        ends(this.offhandGroup, _vA, _vB);
+        this.trails[1].push(_mid.lerpVectors(_vA, _vB, TRAIL_FROM), _vB);
+      }
+      ends(left ? this.offhandGroup : this.weaponGroup, this.weaponBaseWorld, this.weaponTipWorld);
+      ends(this.weaponGroup, _vA, _vB);
+      this.trails[0].push(_mid.lerpVectors(_vA, _vB, TRAIL_FROM), _vB);
+      return;
     }
-    this.trailAlpha = 0;
+    this.trails[0].push(this.weaponBaseWorld, this.weaponTipWorld);
   }
 
   public syncFromRagdoll(
@@ -1606,9 +1725,12 @@ export class StickmanVisualRig {
     focusFull: boolean,
     telegraphRatio: number,
     isParryWindow: boolean,
-    cameraPos: THREE.Vector3
+    cameraPos: THREE.Vector3,
+    /** Game seconds since the last call, for cloth and hair. */
+    dt = 1 / 60
   ): void {
     const p = ragdoll.pos;
+    facingYaw += ragdoll.spin;
 
     for (let i = 0; i < this.limbs.length; i++) {
       const l = this.limbs[i];
@@ -1694,52 +1816,46 @@ export class StickmanVisualRig {
       this.headGroup.quaternion.setFromRotationMatrix(_mat);
     }
 
-    // Weapon oriented with exact orthonormal basis (weaponDir = +Y blade axis, weaponEdge = +Z sharp edge!)
-    const elR = p[BONE.EL_R];
+    // Weapons sit in the fists: direction is their +Y axis, the sharp edge +Z
     const haR = p[BONE.HA_R];
-    this.weaponGroup.position.copy(haR);
-    if (ragdoll.poseBlend > 0.35) {
-      _dir.copy(ragdoll.weaponDir).normalize();
-      _fwd.copy(ragdoll.weaponEdge);
-      _fwd.addScaledVector(_dir, -_fwd.dot(_dir));
-      if (_fwd.lengthSq() < 0.001) {
-        _fwd.set(Math.sin(facingYaw), 0, Math.cos(facingYaw));
-        _fwd.addScaledVector(_dir, -_fwd.dot(_dir));
-      }
-      if (_fwd.lengthSq() < 0.001) _fwd.set(0, 0, 1);
-      _fwd.normalize();
-      _right.crossVectors(_dir, _fwd).normalize();
-      _mat.makeBasis(_right, _dir, _fwd);
-      this.weaponGroup.quaternion.setFromRotationMatrix(_mat);
-    } else {
-      // Ragdoll/KO: weapon rests naturally roughly perpendicular to the curled fist
-      _right.subVectors(haR, elR);
-      if (_right.lengthSq() < 0.0001) _right.set(Math.sin(facingYaw), 0, Math.cos(facingYaw));
-      _right.normalize();
-      _dir.crossVectors(_right, _up);
-      if (_dir.lengthSq() < 0.001) _dir.set(0, 1, 0);
-      _dir.normalize();
-      _fwd.crossVectors(_right, _dir).normalize();
-      _mat.makeBasis(_right, _dir, _fwd);
-      this.weaponGroup.quaternion.setFromRotationMatrix(_mat);
-    }
-    this.weaponBaseWorld.copy(haR);
-    this.weaponTipWorld.copy(haR).addScaledVector(_dir, this.weaponLength);
+    const haL = p[BONE.HA_L];
+    const { leftGrip, gripSlide = 0 }: GripState = ragdoll;
+    this.human?.sync(ragdoll, {
+      facingYaw,
+      weaponDir: ragdoll.weaponDir,
+      weaponEdge: ragdoll.weaponEdge,
+      leftGripBack: this.leftGripBack,
+      leftGrip:
+        leftGrip === null
+          ? null
+          : THREE.MathUtils.clamp(leftGrip, -this.leftGripFront - gripSlide, this.maxLeftGrip - gripSlide),
+      pair: this.pair,
+    }, dt);
+    const { weaponDir, weaponEdge, leftDir, leftEdge } = this.human ?? ragdoll;
+    this.placeWeapon(this.offhandGroup, this.human?.gripL ?? haL, leftDir, leftEdge, gripSlide);
+    this.placeWeapon(this.weaponGroup, this.human?.gripR ?? haR, weaponDir, weaponEdge, gripSlide);
+    this.followStrike(ragdoll);
 
     if (focusFull) {
       this.weaponGlowMat.emissive.setHex(0xffb703);
       this.weaponGlowMat.emissiveIntensity = 1.45;
     } else if (this.bodyMaterials[0].emissiveIntensity <= 0.05) {
       this.weaponGlowMat.emissive.setHex(this.baseWeaponEmissive);
-      this.weaponGlowMat.emissiveIntensity = 0.05;
+      this.weaponGlowMat.emissiveIntensity = this.human ? 0 : 0.05;
+    }
+    for (const { material } of this.props) {
+      material?.emissive.setHex(0xff8a1f);
+      if (material) material.emissiveIntensity = focusFull ? 0.22 : 0;
     }
 
-    const haL = p[BONE.HA_L];
+    _dir.copy(weaponDir);
     _fwd.set(Math.sin(facingYaw), 0, Math.cos(facingYaw));
     if (this.hasEnergyShield && this.shieldGlowMat) {
       // For two-handed weapon wielders, hide the floating hex shield when idle so both hands
       // look cleanly clasped on the sword hilt; materialize a sleek parry ward while guarding!
-      const visAmount = Math.max(guardFactor, parryFlash);
+      // Real fighters block with the weapon itself, so only a faint shimmer marks a guard
+      const visAmount = this.human ? Math.min(1, guardFactor * 0.18 + parryFlash * 0.6) : Math.max(guardFactor, parryFlash);
+      this.shieldMesh.children[0].visible = this.shieldMesh.children[1].visible = !this.human;
       this.shieldMesh.visible = visAmount > 0.04;
       if (this.shieldMesh.visible) {
         this.shieldMesh.position.copy(haR).addScaledVector(_dir, 0.24 * this.scale).addScaledVector(_fwd, 0.14 * this.scale);
@@ -1752,8 +1868,24 @@ export class StickmanVisualRig {
       }
     } else {
       this.shieldMesh.visible = true;
-      this.shieldMesh.position.copy(haL);
-      this.shieldMesh.quaternion.setFromUnitVectors(_zAxis, _fwd);
+      this.shieldMesh.position.copy(this.human ? this.human.gripL : haL).addScaledVector(_fwd, this.human ? 0.02 * this.scale : 0);
+      // Strapped to the forearm: it faces ahead on guard and goes wherever the arm goes otherwise
+      const chest = p[BONE.CHEST];
+      const steady = Math.min(1, ragdoll.poseBlend);
+      _dir.subVectors(haL, p[BONE.EL_L]).normalize();
+      _mid.subVectors(haL, chest).normalize().multiplyScalar(0.35 + (1 - steady)).addScaledVector(_fwd, steady);
+      _mid.addScaledVector(_dir, -_mid.dot(_dir) * (1 - steady * 0.75));
+      if (_mid.lengthSq() > 0.02) {
+        _mid.normalize();
+        _shieldUp.subVectors(chest, p[BONE.PELVIS]);
+        _shieldSide.crossVectors(_shieldUp, _mid);
+        if (_shieldSide.lengthSq() > 0.002) {
+          _shieldSide.normalize();
+          _shieldUp.crossVectors(_mid, _shieldSide);
+          _shieldQuat.setFromRotationMatrix(_mat.makeBasis(_shieldSide, _shieldUp, _mid));
+          this.shieldMesh.quaternion.slerp(_shieldQuat, 0.4);
+        }
+      }
       this.shieldMesh.scale.setScalar(1.0 + guardFactor * 0.14 + parryFlash * 0.2);
     }
 
@@ -1762,9 +1894,10 @@ export class StickmanVisualRig {
       this.telegraphRing.position.set(head.x, head.y + 0.48 * this.scale, head.z);
       this.telegraphRing.lookAt(cameraPos);
       const sc = isParryWindow ? 0.85 + Math.sin(telegraphRatio * 14) * 0.18 : 1.7 - telegraphRatio * 0.7;
-      this.telegraphRing.scale.setScalar(sc);
+      // Small enough to read as a cue without covering the fight
+      this.telegraphRing.scale.setScalar(sc * 0.55);
       this.telegraphMat.color.setHex(isParryWindow ? 0xff4d4d : 0xffb703);
-      this.telegraphMat.opacity = isParryWindow ? 0.92 : 0.65;
+      this.telegraphMat.opacity = isParryWindow ? 0.8 : 0.45;
     } else {
       this.telegraphRing.visible = false;
       this.telegraphMat.opacity = 0;
@@ -1772,35 +1905,10 @@ export class StickmanVisualRig {
 
     this.contactShadow.position.set(pelv.x, 0.025, pelv.z);
     this.ringMesh.position.set(pelv.x, 0.032, pelv.z);
-    this.ringMat.opacity = focusFull ? 0.92 : 0.48 + guardFactor * 0.24;
+    this.ringMat.opacity = focusFull ? 0.8 : 0.46 + guardFactor * 0.2;
     const heightScale = Math.max(0.45, 1 - Math.max(0, pelv.y - 0.92 * this.scale) * 0.14);
     this.contactShadow.scale.setScalar(heightScale);
     (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.62 * heightScale;
-
-    for (let i = this.trailHistory.length - 1; i > 0; i--) {
-      this.trailHistory[i].base.copy(this.trailHistory[i - 1].base);
-      this.trailHistory[i].tip.copy(this.trailHistory[i - 1].tip);
-    }
-    this.trailHistory[0].base.copy(this.weaponBaseWorld);
-    this.trailHistory[0].tip.copy(this.weaponTipWorld);
-
-    this.trailMat.opacity = this.trailAlpha;
-    this.trailMesh.visible = this.trailAlpha > 0.02;
-    if (this.trailMesh.visible) {
-      const attr = this.trailGeo.getAttribute('position') as THREE.BufferAttribute;
-      const arr = attr.array as Float32Array;
-      for (let i = 0; i < this.trailHistory.length; i++) {
-        const h = this.trailHistory[i];
-        const idx = i * 6;
-        arr[idx] = h.base.x;
-        arr[idx + 1] = h.base.y;
-        arr[idx + 2] = h.base.z;
-        arr[idx + 3] = h.tip.x;
-        arr[idx + 4] = h.tip.y;
-        arr[idx + 5] = h.tip.z;
-      }
-      attr.needsUpdate = true;
-    }
 
     if (this.scarfMesh && ragdoll.hasScarf) {
       const attr = this.scarfMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -1829,6 +1937,10 @@ export class StickmanVisualRig {
   }
 
   public dispose(): void {
+    this.isDisposed = true;
+    this.human?.dispose();
+    for (const { material } of this.props) material?.dispose();
+    for (const trail of this.trails) trail.dispose();
     this.disposables.forEach((d) => d.dispose());
   }
 }

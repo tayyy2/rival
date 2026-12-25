@@ -1,5 +1,6 @@
 import { ARENA_RADIUS, AttackDef, FIGHTER_PROFILES, PillarObstacle } from '../types';
 import { Fighter } from '../entities/player';
+import { contactTime } from '../combat/attack';
 import { getWeaponSpec } from '../weapons/definitions';
 
 /** Keeps a fighter inside the circular stone terrace and outside arena pillars. */
@@ -28,6 +29,9 @@ export function resolveArenaObstacles(f: Fighter, pillars: PillarObstacle[]): vo
 
 /** Soft body separation so standing duelists never overlap awkwardly. */
 export function separateFighters(f0: Fighter, f1: Fighter): void {
+  // A blink or a jump may pass by the opponent
+  if (f0.blinkTimer > 0 || f1.blinkTimer > 0 || Math.abs(f0.y - f1.y) > 0.9) return;
+  if (f0.throwState || f1.throwState) return;
   if (f0.dead || f1.dead || f0.ragdollTimer > 0 || f1.ragdollTimer > 0) return;
   const dx = f1.x - f0.x;
   const dz = f1.z - f0.z;
@@ -44,9 +48,19 @@ export function separateFighters(f0: Fighter, f1: Fighter): void {
   }
 }
 
+/** Whether the swing and the defender are at the same height: jump over sweeps, duck under nothing. */
+export function isHeightReachable(att: Fighter, def: Fighter, atk: AttackDef): boolean {
+  if (atk.id === 'ultimate') return true;
+  if (atk.isLow && def.y > 0.35) return false;
+  const dy = def.y - att.y;
+  return dy < (atk.isAntiAir ? 1.9 : 0.8) && dy > -1.4;
+}
+
 export interface HitArcResult {
   hit: boolean;
   dist: number;
+  /** Share of the full reach that was needed, 0..1. */
+  reach: number;
   nx: number;
   nz: number;
 }
@@ -63,13 +77,15 @@ export function checkWeaponHitArc(att: Fighter, def: Fighter, atk: AttackDef): H
   const nx = dist > 0.001 ? dx / dist : fwdX;
   const nz = dist > 0.001 ? dz / dist : fwdZ;
 
+  const reach = dist / maxRange;
+
   if (dist > maxRange) {
-    return { hit: false, dist, nx, nz };
+    return { hit: false, dist, reach, nx, nz };
   }
   if (nx * fwdX + nz * fwdZ < atk.arcCos && dist > 1.25) {
-    return { hit: false, dist, nx, nz };
+    return { hit: false, dist, reach, nx, nz };
   }
-  return { hit: true, dist, nx, nz };
+  return { hit: true, dist, reach, nx, nz };
 }
 
 /** Detects when two active melee swings collide simultaneously for a neutral CLASH. */
@@ -77,9 +93,10 @@ export function checkSimultaneousClash(a: Fighter, b: Fighter): boolean {
   if (!a.attack || !b.attack || a.dead || b.dead) return false;
   if (a.attack.id === 'ultimate' || b.attack.id === 'ultimate') return false;
   if (a.didHitThisSwing || b.didHitThisSwing) return false;
+  if (Math.abs(a.y - b.y) > 0.8) return false;
 
-  const aActive = a.attackTime >= a.attack.windup && a.attackTime <= a.attack.activeEnd;
-  const bActive = b.attackTime >= b.attack.windup && b.attackTime <= b.attack.activeEnd;
+  const aActive = a.attackTime >= contactTime(a.attack) && a.attackTime <= a.attack.activeEnd;
+  const bActive = b.attackTime >= contactTime(b.attack) && b.attackTime <= b.attack.activeEnd;
   if (!aActive || !bActive) return false;
 
   const wA = getWeaponSpec(a.fighterClass);

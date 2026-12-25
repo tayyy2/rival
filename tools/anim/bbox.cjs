@@ -1,0 +1,1 @@
+const fs=require('fs');for(const n of process.argv.slice(2)){const b=fs.readFileSync('@REPO@/public/assets/weapons/'+n+'/'+n+'.glb');const l=b.readUInt32LE(12);const j=JSON.parse(b.slice(20,20+l));for(const m of j.meshes)for(const p of m.primitives){const a=j.accessors[p.attributes.POSITION];console.log(n,m.name,a.min.map(x=>x.toFixed(2)),a.max.map(x=>x.toFixed(2)))}}

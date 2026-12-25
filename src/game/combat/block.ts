@@ -1,5 +1,26 @@
 import { AttackDef, FIGHTER_PROFILES } from '../types';
 import { Fighter } from '../entities/player';
+import { DAMAGE_SCALE } from './damage';
+import { addFocus } from './focus';
+import { getTrait } from './traits';
+
+/** Contact this soon after pressing parry is a perfect parry; later contact is only a deflection. */
+export const PERFECT_PARRY_TIME = 0.17;
+
+/** After a missed parry the guard stays down until this long after the button press. */
+const PARRY_WHIFF_TIME = 0.55;
+
+/** A parry is a commitment: while it is out, and just after it misses, a held guard does not block. */
+export function isParryCommitted(f: Fighter): boolean {
+  if (f.parryWindow > 0) return true;
+  return !f.parryLandedThisWindow && f.parryAge < PARRY_WHIFF_TIME;
+}
+
+/** Drops the whiff penalty when another move (blink, jump) replaces the parry. */
+export function cancelParry(f: Fighter): void {
+  f.parryWindow = 0;
+  f.parryAge = PARRY_WHIFF_TIME;
+}
 
 export interface ParryTriggerResult {
   triggered: boolean;
@@ -23,9 +44,10 @@ export function tryTriggerParry(def: Fighter): ParryTriggerResult {
   def.attack = null;
   def.whiffRecovering = false;
   def.parryWindow = windowDuration;
+  def.parryAge = 0;
   def.parryCooldown = cooldownDuration;
   def.parryLandedThisWindow = false;
-  def.guardFactor = 1.0;
+  def.guardFactor = 0;
 
   return {
     triggered: true,
@@ -39,6 +61,7 @@ export function tryTriggerParry(def: Fighter): ParryTriggerResult {
 export function tickParryState(f: Fighter, dt: number): void {
   const prevWin = f.parryWindow;
   f.parryWindow = Math.max(0, f.parryWindow - dt);
+  f.parryAge += dt;
   f.parryCooldown = Math.max(0, f.parryCooldown - dt);
   f.parryFlash = Math.max(0, f.parryFlash - dt * 2.8);
 
@@ -65,7 +88,7 @@ export function applySuccessfulParry(att: Fighter, def: Fighter, comboWindow: nu
   def.parryFlash = 1.0;
   def.stamina = Math.min(def.maxStamina, def.stamina + 36);
   def.exhaustedTimer = 0;
-  def.focus = Math.min(def.maxFocus, def.focus + 28);
+  addFocus(def, 28);
   def.comboCount++;
   def.comboTimer = comboWindow;
   if (def.comboCount > def.maxCombo) def.maxCombo = def.comboCount;
@@ -77,6 +100,22 @@ export function applySuccessfulParry(att: Fighter, def: Fighter, comboWindow: nu
   att.hitFlash = 1.0;
 }
 
+/** Late parry: the blow is turned aside and the attacker recoils, but there is no riposte opening. */
+export function applyDeflection(att: Fighter, def: Fighter, atk: AttackDef): void {
+  def.parryLandedThisWindow = true;
+  def.parryCooldown = Math.min(def.parryCooldown, 0.3);
+  def.parryFlash = 0.55;
+  def.stamina = Math.max(0, def.stamina - (atk.isHeavy ? 10 : 4));
+  addFocus(def, 10);
+  def.recoverTimer = 0;
+
+  att.attack = null;
+  att.whiffRecovering = false;
+  att.recoverTimer = atk.isHeavy ? 0.5 : 0.38;
+  att.posture = Math.max(6, att.posture - (atk.isHeavy ? 30 : 18));
+  att.hitFlash = 0.5;
+}
+
 export interface BlockOutcome {
   guardBroken: boolean;
   chipDamage: number;
@@ -86,17 +125,21 @@ export interface BlockOutcome {
 /** Resolves a standard guard block against an incoming attack. */
 export function resolveGuardBlock(att: Fighter, def: Fighter, atk: AttackDef): BlockOutcome {
   const attProf = FIGHTER_PROFILES[att.fighterClass];
-  const stamCost = (atk.isHeavy ? 28 : 14) * attProf.poiseMul;
+  const pressure = (getTrait(att.fighterClass).guardCrush ?? 1) * (getTrait(def.fighterClass).blockCost ?? 1);
+  const stamCost = (atk.isHeavy ? 28 : 14) * attProf.poiseMul * pressure;
   def.stamina = Math.max(0, def.stamina - stamCost);
   def.staminaDelay = 0.85;
-  def.posture = Math.max(0, def.posture - atk.poiseDamage * 0.55);
+  def.posture = Math.max(0, def.posture - atk.poiseDamage * 0.55 * pressure);
   def.hitFlash = 0.45;
 
-  const guardBroken = def.stamina <= 0 || def.posture <= 0;
+  const guardBroken = atk.breaksGuard === true || def.stamina <= 0 || def.posture <= 0;
   if (guardBroken) {
-    def.staggerTimer = 1.7;
-    def.exhaustedTimer = 1.1;
-    const chipDamage = Math.round(atk.damage * 0.2);
+    def.staggerTimer = 1.25;
+    def.exhaustedTimer = 0.6;
+    // Come back with something in the tank, or one break chains into the next
+    def.posture = def.maxPosture * 0.55;
+    def.stamina = Math.max(def.stamina, 35);
+    const chipDamage = Math.round(atk.damage * DAMAGE_SCALE * 0.2);
     def.hp = Math.max(1, def.hp - chipDamage);
     return { guardBroken: true, chipDamage, staminaCost: stamCost };
   }

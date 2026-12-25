@@ -1,7 +1,66 @@
-import { ATTACK_DEFS, AttackKind, getUltimateDef } from '../types';
+import { AttackDef, AttackKind } from '../types';
 import { Fighter } from '../entities/player';
 import { getWeaponSpec } from '../weapons/definitions';
+import { getAttackDef } from '../weapons/attacks';
 import { StaminaCallbacks, spendStamina } from './stamina';
+
+/** Share of the active phase after which a swing can be chained or cancelled. */
+export const CANCEL_POINT = 0.92;
+
+/** Holding a heavy attack back makes it hit harder; a full charge goes through a guard. */
+export const CHARGE = {
+  /** Point of the windup where the weapon is held. */
+  holdAt: 0.42,
+  /** Seconds to a full charge, and the longest it can be kept. */
+  full: 0.9,
+  limit: 1.5,
+  damage: 0.65,
+  poise: 1.1,
+  /** Per second. */
+  staminaDrain: 9,
+} as const;
+
+/** Goes over from a normal heavy to the held one. */
+export function startCharge(f: Fighter): void {
+  const def = getAttackDef(f.fighterClass, 'charged');
+  f.attack = def;
+  f.attackTime = def.windup * CHARGE.holdAt;
+  f.lastMoveName = def.name;
+  f.charge = 0;
+  f.charging = true;
+}
+
+export function releaseCharge(f: Fighter): void {
+  if (!f.attack) return;
+  const power = Math.min(1, f.charge / CHARGE.full);
+  f.attack = {
+    ...f.attack,
+    damage: f.attack.damage * (1 + CHARGE.damage * power),
+    poiseDamage: f.attack.poiseDamage * (1 + CHARGE.poise * power),
+    knockback: f.attack.knockback * (1 + 0.35 * power),
+    breaksGuard: power >= 1,
+  };
+  f.charging = false;
+}
+
+/** The heavy attack for the way the stick leans, relative to the opponent. */
+export function heavyFor(f: Fighter, opp: Fighter, moveX: number, moveZ: number): AttackKind {
+  const lean = Math.hypot(moveX, moveZ);
+  if (lean < 0.5) return 'heavy1';
+  const dx = opp.x - f.x;
+  const dz = opp.z - f.z;
+  const far = (Math.hypot(dx, dz) || 1) * lean;
+  const ahead = (moveX * dx + moveZ * dz) / far;
+  if (ahead > 0.6) return 'heavy_forward';
+  if (ahead < -0.6) return 'heavy_back';
+  f.sideStep = moveX * dz - moveZ * dx > 0 ? 1 : -1;
+  return 'heavy_side';
+}
+
+/** The blade needs part of the active phase to get there; hits count from this moment. */
+export function contactTime(atk: AttackDef): number {
+  return atk.windup + (atk.activeEnd - atk.windup) * 0.4;
+}
 
 export interface AttackStartResult {
   started: boolean;
@@ -14,19 +73,21 @@ export function initiateAttack(
   kind: AttackKind,
   stamCb: StaminaCallbacks
 ): AttackStartResult {
-  const def = kind === 'ultimate' ? getUltimateDef(f.fighterClass) : ATTACK_DEFS[kind];
+  const def = getAttackDef(f.fighterClass, kind);
   if (kind !== 'ultimate' && !spendStamina(f, def.staminaCost, stamCb)) {
     return { started: false, isUltimate: false };
   }
 
   f.attack = def;
   f.attackTime = 0;
+  f.charging = false;
   f.didHitThisSwing = false;
   f.whiffRecovering = false;
   f.multiHitIdx = 0;
   f.lastMoveName = def.name;
   f.guardFactor = 0;
   f.parryWindow = 0;
+  f.sprinting = false;
 
   // Turn crisply toward opponent on attack start (commitment happens after windup)
   if (!opp.dead) {
@@ -76,6 +137,17 @@ export function executeFeint(f: Fighter, stamCb: StaminaCallbacks): boolean {
   f.comboStep = 0;
   f.comboChainTimer = 0;
   return true;
+}
+
+/** How long a light hit stuns: just enough for either follow-up to connect if it is pressed in time. */
+export function comboHitstun(att: Fighter, atk: AttackDef): number {
+  if (atk.id !== 'light1' && atk.id !== 'light2') return 0.3;
+  const cls = att.fighterClass;
+  const next =
+    atk.id === 'light1'
+      ? Math.max(contactTime(getAttackDef(cls, 'light2')), contactTime(getAttackDef(cls, 'rising_fang')))
+      : Math.max(contactTime(getAttackDef(cls, 'light3')), contactTime(getAttackDef(cls, 'meteor_breaker')));
+  return Math.max(0, atk.activeEnd * CANCEL_POINT - att.attackTime) + next + 0.07;
 }
 
 /** Updates whiff recovery state: missing a swing opens you to +25% punish damage. */

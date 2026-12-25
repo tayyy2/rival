@@ -1,8 +1,10 @@
+import { isParryCommitted } from '../combat/block';
 import * as THREE from 'three';
 import { AiDifficulty } from '../types';
 import { FighterInput } from '../input';
 import { Fighter } from './player';
-import { canFeintCancel } from '../combat/attack';
+import { canFeintCancel, contactTime } from '../combat/attack';
+import { canFlash } from '../combat/movement';
 
 const _aiRight = new THREE.Vector3();
 const _aiFwd = new THREE.Vector3();
@@ -29,8 +31,11 @@ export function computeEnemyAiInput(
     camPitchDelta: 0,
     lightPressed: false,
     heavyPressed: false,
+    heavyHeld: false,
     dodgePressed: false,
+    jumpPressed: false,
     guardHeld: false,
+    sprintHeld: false,
     parryPressed: false,
     ultimatePressed: false,
   };
@@ -44,6 +49,23 @@ export function computeEnemyAiInput(
   ai.aiDecisionTimer -= dt;
   ai.aiGuardTimer = Math.max(0, ai.aiGuardTimer - dt);
   ai.aiFeintTimer = Math.max(0, ai.aiFeintTimer - dt);
+
+  // Flash out of a combo rather than eat all of it, but not at the first scratch
+  if (canFlash(ai, opp) && (opp.comboCount >= 2 || ai.hp < ai.maxHp * 0.25) && Math.random() < skill * 0.008) {
+    out.dodgePressed = true;
+    return out;
+  }
+
+  if (ai.attack?.id === 'heavy1' || ai.charging) {
+    // Lets go when the plan says so, or early if the rival comes swinging
+    ai.aiCharge -= dt;
+    out.heavyHeld = ai.aiCharge > 0 && !(opp.attack && dist < 3.4);
+  }
+
+  if (ai.throwState === 'held') {
+    out.parryPressed = Math.random() < skill * 0.045;
+    return out;
+  }
 
   // Feint early heavy windup if player reacts immediately with parry!
   if (
@@ -61,17 +83,24 @@ export function computeEnemyAiInput(
 
   // Defensive timing read when opponent swings
   if (opp.attack && dist < 4.5 && ai.stamina > 18 && !opp.whiffRecovering) {
-    const windProg = opp.attackTime / Math.max(0.1, opp.attack.windup);
-    if (windProg > 0.38 && windProg < 0.98 && ai.aiGuardTimer <= 0 && ai.parryCooldown <= 0) {
+    const windProg = opp.attackTime / Math.max(0.1, contactTime(opp.attack));
+    if (windProg > 0.38 && windProg < 0.98 && ai.aiGuardTimer <= 0 && !isParryCommitted(ai)) {
       const roll = Math.random();
-      if (roll < skill * 0.48) {
+      if (opp.attack.isLow && !ai.airborne && roll < skill * 0.7) {
+        // Sweeps are answered with a jump
+        out.jumpPressed = true;
+        ai.aiGuardTimer = 0;
+        ai.aiWantAttack = true;
+      } else if (roll < skill * 0.42 && ai.parryCooldown <= 0) {
         out.parryPressed = true;
-        out.guardHeld = true;
-        ai.aiGuardTimer = 0.25;
-      } else if (roll < skill * 0.78) {
-        out.dodgePressed = true;
-        out.moveX = ai.aiStrafeDir;
-        out.moveY = -0.3;
+      } else if (roll >= skill * 0.42 && roll < skill * 0.78) {
+        // Going over the top of a swing opens the strike on the way down
+        if (!opp.attack.isAntiAir && !ai.airborne && Math.random() < 0.3) {
+          out.jumpPressed = true;
+          ai.aiGuardTimer = 0;
+          return out;
+        }
+        ai.aiEvade = true; // Blink aside or roll, decided below once the camera axes are known
         ai.aiGuardTimer = 0.52;
       } else {
         ai.aiGuardTimer = 0.4;
@@ -113,6 +142,36 @@ export function computeEnemyAiInput(
     wz = tangentZ * 0.82;
   }
 
+  let blinking = false;
+  if (ai.aiEvade) {
+    ai.aiEvade = false;
+    blinking = ai.blinkCharges > 0 && Math.random() < 0.65;
+    // Slip past the shoulder or straight back out of reach
+    const back = Math.random() < 0.45 ? -0.9 : 0.35;
+    wx = desiredFwdX * back + tangentX;
+    wz = desiredFwdZ * back + tangentZ;
+    out.dodgePressed = !blinking;
+    out.guardHeld = blinking;
+  } else if (dist > 4.4 && opp.whiffRecovering && ai.blinkCharges > 0 && ai.stamina > 55 && Math.random() < skill * 0.05) {
+    // Blink in to punish a miss from out of reach
+    blinking = true;
+    out.guardHeld = true;
+    wx = desiredFwdX;
+    wz = desiredFwdZ;
+  } else if (out.guardHeld) {
+    // Guard + move means blink, so a plain block stands its ground
+    wx = 0;
+    wz = 0;
+  }
+  // Close a wide gap at a run
+  out.sprintHeld = !out.guardHeld && dist > (ai.sprinting ? 3.6 : 5.4) && ai.stamina > (ai.sprinting ? 35 : 60);
+  if (ai.sprinting && dist < 4.6 && !ai.attack && Math.random() < skill * 0.06) out.heavyPressed = true;
+
+  if (blinking) {
+    ai.prevGuardHeld = false;
+    ai.aiGuardTimer = 0;
+  }
+
   _aiRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
   _aiRight.y = 0;
   _aiRight.normalize();
@@ -134,16 +193,64 @@ export function computeEnemyAiInput(
     ai.aiWantAttack = dist < 3.7 && ai.stamina > 26 && Math.random() < 0.32 + skill * 0.45;
   }
 
+  if (ai.airborne) {
+    // A second jump carries a winged fighter over the rival or out of a strike's way
+    if (ai.airJumps > 0 && !ai.airAttackUsed && ai.vy < 1 && ai.y > 0.4 && Math.random() < skill * 0.12) {
+      out.jumpPressed = true;
+      out.moveX = desiredFwdX * _aiRight.x + desiredFwdZ * _aiRight.z;
+      out.moveY = desiredFwdX * _aiFwd.x + desiredFwdZ * _aiFwd.z;
+      return out;
+    }
+    // Strike on the way down
+    if (!ai.airAttackUsed && ai.vy < (ai.leaptTimer > 0 ? 3 : 1.5) && dist < 4.2) {
+      if (dist > 2.6 || Math.random() < 0.4) out.heavyPressed = true;
+      else out.lightPressed = true;
+    }
+    return out;
+  }
+
+  // Nothing to gain from hitting someone who is down
+  if (opp.ragdollTimer > 0 && opp.juggled) return out;
+
+  // A raised guard is open to a throw
+  if (opp.guardFactor > 0.5 && !opp.attack && dist < 2.2 && !ai.attack && ai.stamina > 30 && Math.random() < skill * 0.05) {
+    out.guardHeld = true;
+    out.lightPressed = true;
+    out.moveX = 0;
+    out.moveY = 0;
+    return out;
+  }
+
+  // Finish the combo while it is landing
+  if (ai.attack && ai.didHitThisSwing && ai.comboStep > 0 && opp.recoverTimer > 0 && !opp.attack && ai.stamina > 20) {
+    if (Math.random() < skill * 0.12) {
+      if (Math.random() < 0.35) out.heavyPressed = true;
+      else out.lightPressed = true;
+    }
+    return out;
+  }
+
   // Prioritize riposte on staggered foe, or whiff-punish when opponent misses!
   if (opp.staggerTimer > 0.2 && dist < 4.3 && !ai.attack && Math.random() < skill * 0.45) {
     out.heavyPressed = true;
   } else if (opp.whiffRecovering && dist < 3.6 && !ai.attack && ai.stamina > 22 && Math.random() < skill * 0.6) {
     out.lightPressed = true;
   } else if (ai.aiWantAttack && dist < 3.6 && ai.aiGuardTimer <= 0) {
-    if (ai.comboStep === 1 && Math.random() < 0.4 * skill) {
+    if (ai.comboStep === 0 && dist > 2.4 && ai.stamina > 60 && Math.random() < (0.08 + skill * 0.1) * (ai.airJumps > 0 ? 2.5 : 1)) {
+      out.jumpPressed = true;
+      out.moveX = desiredFwdX * _aiRight.x + desiredFwdZ * _aiRight.z;
+      out.moveY = desiredFwdX * _aiFwd.x + desiredFwdZ * _aiFwd.z;
+    } else if (ai.comboStep === 1 && Math.random() < 0.4 * skill) {
       out.heavyPressed = true;
-    } else if (Math.random() < 0.24 && ai.stamina > 38) {
+    } else if (Math.random() < 0.3 && ai.stamina > 38) {
       out.heavyPressed = true;
+      const lean = Math.random();
+      ai.aiCharge = opp.guardFactor > 0.5 || Math.random() < 0.3 ? 0.5 + skill * 0.7 : 0;
+      const [toward, aside] = ai.aiCharge > 0 || lean < 0.25 ? [0, 0] : lean < 0.55 ? [1, 0] : lean < 0.8 ? [0, ai.aiStrafeDir] : [-1, 0];
+      const hx = desiredFwdX * toward - desiredFwdZ * aside;
+      const hz = desiredFwdZ * toward + desiredFwdX * aside;
+      out.moveX = hx * _aiRight.x + hz * _aiRight.z;
+      out.moveY = hx * _aiFwd.x + hz * _aiFwd.z;
     } else {
       out.lightPressed = true;
     }

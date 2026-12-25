@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { StrikeboundEngine } from './game/core/engine';
 import { FighterHudState, HudSnapshot } from './game/types';
 import { GameHud } from './components/GameHud';
+import { usePadNav } from './components/usePadNav';
 
 const makeInitialFighter = (id: 0 | 1): FighterHudState => ({
   id,
@@ -18,6 +19,8 @@ const makeInitialFighter = (id: 0 | 1): FighterHudState => ({
   maxPosture: 100,
   focus: 0,
   maxFocus: 100,
+  flashCharges: 3,
+  flashProgress: 0,
   exhausted: false,
   guarding: false,
   staggered: false,
@@ -59,6 +62,7 @@ const INITIAL_HUD: HudSnapshot = {
     p2MaxCombo: 0,
     winner: 'draw',
   },
+  training: null,
 };
 
 export default function App() {
@@ -79,19 +83,27 @@ export default function App() {
     };
   }, []);
 
+  const padActive = usePadNav({
+    hud,
+    onDevice: (d) => engineRef.current?.useDevice(d),
+    onCycleDummy: () => engineRef.current?.cycleDummy(),
+    onResetTraining: () => engineRef.current?.resetTraining(),
+  });
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#181615]">
       <div
         ref={mountRef}
         className="h-full w-full"
         onClick={() => {
-          if (hud.phase === 'fighting' && hud.cameraStyle === 'chase' && hud.mode === 'cpu') {
+          if (hud.phase === 'fighting' && hud.cameraStyle === 'chase' && hud.mode !== 'local') {
             engineRef.current?.requestPointerLock();
           }
         }}
       />
       <GameHud
         hud={hud}
+        padActive={padActive}
         onStartMatch={() => engineRef.current?.startMatch()}
         onReturnHome={() => engineRef.current?.returnHome()}
         onResume={() => engineRef.current?.togglePause()}
@@ -103,6 +115,9 @@ export default function App() {
         onSetStage={(s) => engineRef.current?.setStage(s)}
         onSetFighterClass={(slot, cls) => engineRef.current?.setFighterClass(slot, cls)}
         onCycleBinding={(slot) => engineRef.current?.cycleBinding(slot)}
+        onSetDummy={(b) => engineRef.current?.setDummy(b)}
+        onToggleUltimate={() => engineRef.current?.toggleFullUltimate()}
+        onResetTraining={() => engineRef.current?.resetTraining()}
       />
     </div>
   );

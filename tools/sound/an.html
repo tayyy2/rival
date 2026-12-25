@@ -1,0 +1,13 @@
+<script type=module>
+const post=(u,b)=>fetch(u,{method:'POST',body:b});
+try{const L=await(await fetch('/list')).json();const c=new OfflineAudioContext(1,1,32000);let out=[];
+await Promise.all([0,1,2,3,4,5].map(async k=>{for(let i=k;i<L.length;i+=6){let b;try{b=await c.decodeAudioData(await(await fetch('/raw/'+encodeURI(L[i]))).arrayBuffer())}catch(e){out.push(L[i]+' BAD');continue}
+const d=b.getChannelData(0),w=320,E=[];let pk=0;for(let j=0;j+w<d.length;j+=w){let s=0;for(let m=0;m<w;m++){s+=d[j+m]**2;pk=Math.max(pk,Math.abs(d[j+m]))}E.push(Math.sqrt(s/w))}
+const mx=Math.max(...E),on=E.findIndex(e=>e>mx*.12),off=E.length-1-[...E].reverse().findIndex(e=>e>mx*.08),at=E.indexOf(mx);
+// loud segments and tone
+let seg=0,q=0;for(const e of E){if(e>mx*.12){if(q>12||!seg)seg++;q=0}else q++}
+let zc=0,a=Math.max(0,at*w-1600),z=Math.min(d.length,a+4800);for(let j=a+1;j<z;j++)zc+=(d[j]>0)!==(d[j-1]>0);
+let f0=0,best=0;for(let lag=64;lag<450;lag++){let r=0,x=0,y=0;for(let j=a;j<Math.min(a+2400,d.length-lag);j++){r+=d[j]*d[j+lag];x+=d[j]**2;y+=d[j+lag]**2}r/=Math.sqrt(x*y)||1;if(r>best+.02){best=r;f0=32000/lag}}
+out.push(`${L[i]} len ${(b.duration).toFixed(2)} from ${(on/100).toFixed(2)} to ${(off/100).toFixed(2)} peak@${(at/100).toFixed(2)} seg ${seg} zc ${Math.round(zc/2/(z-a)*32000)} f0 ${Math.round(f0)}/${best.toFixed(2)} pk ${pk.toFixed(2)} rms ${mx.toFixed(2)}`)}}));
+await post('/end',out.sort().join('\n'))}catch(e){post('/end','ERR '+e.stack)}
+</script>

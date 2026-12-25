@@ -1,0 +1,39 @@
+<script type=module>
+const post=(u,b)=>fetch(u,{method:'POST',body:b});const SR=32000;
+const sw=n=>`sword/sword - StarNinjas/sword.${n}.ogg`,bb=n=>`bamboo/swosh-${n}.flac`,wi=n=>`swish/swishes/swish-${n}.wav`,br=n=>`brk/bfh1_${n}.ogg`,r=n=>`rpg/${n}.ogg`,wt=n=>`water/splash_${n}.ogg`,fs=n=>`fire/LEGIT Audio_FIRE STAFF - FREE/Wavs/LEGIT_FIR_Fire_Staff ${n}-Audio.wav`,cr=n=>`creature/${n}.ogg`,ma=n=>`male/RPG Male Adventurer/${n}.wav`,ye=n=>`yell/yelling sounds/${n}.wav`,fe=(t,n)=>`femrpg/RPG Voice Starter Pack/Type ${t}/${n}.wav`;
+// name: [sources, longest seconds, loudness]
+const G={
+ blade:[[3,4,6].map(sw),.42,.16], bladeBig:[[1,5,8].map(sw),.6,.18], ring:[[7,10].map(sw),.6,.13],
+ pole:[['05','10','16','18'].map(bb),.3,.2], poleBig:[['13','17','37'].map(bb),.5,.22], fist:[[3,5,7,9].map(wi),.2,.2], fan:[['04','19'].map(bb),.32,.2],
+ chain:[['chain_01','chain_02'].map(r),.4,.12],
+ cut:[['blade_01','blade_02','blade_03'].map(r),.32,.2], thump:[[br('hit_02'),br('hit_07'),r('misc_02')],.4,.24], metal:[['metal_hit_02','metal_hit_04','metal_hit_05','metal_hit_06'].map(br),.4,.22], bright:[['metal_falling_03','metal_falling_04'].map(br),.35,.14],
+ wood:[[br('wood_hit_01'),br('wood_hit_02'),br('wood_hit_03'),r('wood_03')],.32,.24], smash:[['bang/bang_03.ogg','bang/cannon_04.ogg'],.6,.24], crack:[[br('wood_breaking_03'),br('rock_breaking_03')],.4,.16],
+ clash:[[2,4,5,7,8].map(n=>`clash/sword_clash.${n}.ogg`),.6,.18],
+ water:[['08','06'].map(wt),.45,.17], waterBig:[['01','05'].map(wt),.8,.2], waterHit:[['02','03'].map(wt),.55,.2], waterUlt:[[wt('07')],1.2,.22],
+ fire:[['flame/a.ogg',fs(11)],.45,.2], fireBig:[[fs(1),fs(19)],.95,.22], fireHit:[[fs(20)],.7,.22], fireUlt:[[fs(13)],1.6,.24],
+ volt:[['elec1/a.ogg#2','elec1/a.ogg#4','elec1/a.ogg#6'],.32,.13], voltBig:[['elec1/a.ogg#1','elec1/a.ogg#5'],.8,.15], voltHit:[['elec1/a.ogg#7','elec1/a.ogg#8'],.45,.16], voltUlt:[['elec2/a.ogg#2'],1.6,.24],
+ wind:[[bb('24'),bb('19')],.5,.17], windBig:[[bb('28'),bb('35')],.9,.2], windUlt:[[bb('23')],2.2,.2],
+ stone:[['stones_04','stones_01'].map(r),.45,.17], stoneBig:[[br('rock_breaking_01'),r('stones_03')],.85,.2], stoneHit:[[br('rock_falling_09'),br('rock_falling_04'),r('stones_02')],.55,.2], stoneUlt:[[br('rock_falling_03')],1,.24],
+ m1:[['attack0','attack1','attack2','attack4'].map(ma),.35,.17], m1Big:[['attackbig1','attackbig3','attackbig4'].map(ma),.6,.2], m1Ult:[[ma('attackbig0')],.9,.22],
+ m2:[['yell7','yell12','yell13'].map(ye),.38,.17], m2Big:[['yell5','yell10'].map(ye),.7,.2], m2Ult:[[ye('yell1')],1.2,.22],
+ m3:[['1yell9','1yell15','1yell7'].map(ye),.35,.17], m3Big:[['1yell4','1yell8','1yell2'].map(ye),.6,.2], m3Ult:[[ye('1yell3')],1,.22],
+ m4:[['2yell1','2yell10','2yell9'].map(ye),.38,.17], m4Big:[['2yell7','2yell11'].map(ye),.65,.2], m4Ult:[[ye('2yell8')],1.1,.22],
+ m5:[['3yell3','3yell4','3grunt1','3grunt4'].map(ye),.35,.17], m5Big:[['3yell5','3yell14'].map(ye),.7,.2], m5Ult:[[ye('3yell1')],1.4,.22],
+ beast:[['troll_02','troll_03','monster_03'].map(cr),.38,.17], beastBig:[[r('creature_roar_03'),cr('roar_02')],.65,.2], beastUlt:[[r('creature_roar_02')],1,.22],
+ ...Object.fromEntries([1,2,3].flatMap(t=>[['f'+t,[['attack1','jump1','jump2'].map(n=>fe(t,n)),.35,.16]],['f'+t+'Big',[['attack2','attack3'].map(n=>fe(t,n)),.5,.19]]])),
+ windCall:[[fe(1,'cyclone')],1.2,.2],
+};
+try{const c=new OfflineAudioContext(1,1,SR),cache={};const load=u=>cache[u]??=fetch('/raw/'+encodeURI(u)).then(x=>x.arrayBuffer()).then(b=>c.decodeAudioData(b)).then(b=>{const o=new Float32Array(b.length);for(let k=0;k<b.numberOfChannels;k++){const d=b.getChannelData(k);for(let i=0;i<d.length;i++)o[i]+=d[i]/b.numberOfChannels}return o});
+const parts=[],map={};let at=0,log='';
+for(const [g,[src,max,loud]] of Object.entries(G)){map[g]=[];for(const s0 of src){const [s,n]=s0.split('#');let d=await load(s);
+ if(n){const w=3200,E=[];for(let j=0;j+w<d.length;j+=w){let q=0;for(let m=0;m<w;m++)q+=d[j+m]**2;E.push(Math.sqrt(q/w))}const st=[];let quiet=true;E.forEach((e,i)=>{if(quiet&&e>.012){st.push(i);quiet=false}else if(!quiet&&(e<.0035))quiet=true});const a=st[+n-1]??0;d=d.subarray(Math.max(0,(a-1))*w,Math.min(d.length,(a+25)*w));if(!st[+n-1])log+='no seg '+s0+' of '+st.length+'\n'}
+ const w=160;const E=[];for(let j=0;j+w<d.length;j+=w){let q=0;for(let m=0;m<w;m++)q+=d[j+m]**2;E.push(Math.sqrt(q/w))}const mx=E.reduce((a,b)=>Math.max(a,b),0);const on=E.findIndex(e=>e>mx*.1);let off=E.length-1;while(E[off]<mx*.03)off--;
+ const a=Math.max(0,on*w-160),len=Math.min((off-on+2)*w,Math.round(max*SR),d.length-a);const o=new Float32Array(d.subarray(a,a+len));
+ const E2=[];let pk=0;for(let j=0;j<len;j++)pk=Math.max(pk,Math.abs(o[j]));for(let j=0;j+1600<=len;j+=800){let q=0;for(let m=0;m<1600;m++)q+=o[j+m]**2;E2.push(Math.sqrt(q/1600))}const lo=E2.length?Math.max(...E2):mx;const gain=Math.min(loud/lo,.92/pk);
+ const fade=Math.min(len/3,2600);for(let j=0;j<len;j++){o[j]*=gain*Math.min(1,j/48)*Math.min(1,(len-j)/fade)}
+ let pi=0,best=0;for(let j=0;j+320<len;j+=160){let q=0;for(let m=0;m<320;m++)q+=o[j+m]**2;if(q>best){best=q;pi=j}}
+ map[g].push([+(at/SR).toFixed(3),+(len/SR).toFixed(3),+(pi/SR).toFixed(3)]);log+=`${g} ${s0.split('/').pop()} len ${(len/SR).toFixed(2)} peak@${(pi/SR).toFixed(2)} loud ${(lo*gain).toFixed(2)}\n`;parts.push([at,o]);at+=len+1600}}
+const N=at,B=new ArrayBuffer(44+N*2),v=new DataView(B),W=(o,s)=>[...s].forEach((ch,i)=>v.setUint8(o+i,ch.charCodeAt(0)));W(0,'RIFF');v.setUint32(4,36+N*2,true);W(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,SR,true);v.setUint32(28,SR*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);W(36,'data');v.setUint32(40,N*2,true);
+for(const [o,d] of parts)for(let i=0;i<d.length;i++)v.setInt16(44+(o+i)*2,Math.max(-1,Math.min(1,d[i]))*32767,true);
+await post('/out?p=sounds.wav',B);await post('/out?p=map.json',JSON.stringify(map));await post('/end',log+'total '+(N/SR).toFixed(1)+' s '+(B.byteLength/1e6).toFixed(2)+' MB '+Object.values(map).flat().length+' clips')}catch(e){post('/end','ERR '+e.stack)}
+</script>

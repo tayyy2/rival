@@ -1,0 +1,42 @@
+/* Shared cursor is gold; with two pads each player has their own colour. */
+[data-pad-focus] {
+  outline: 3px solid #ffd166;
+  outline-offset: 2px;
+  box-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
+}
+
+[data-pad-focus='p1'] {
+  outline-color: #2de1c2;
+  box-shadow: 0 0 14px rgba(45, 225, 194, 0.6);
+}
+
+[data-pad-focus='p2'] {
+  outline-color: #f05d4f;
+  box-shadow: 0 0 14px rgba(240, 93, 79, 0.65);
+}
+
+[data-pad-focus='both'] {
+  outline-color: #2de1c2;
+  box-shadow: 0 0 0 8px #f05d4f;
+}
+
+/* Fighter pictures show their name while pointed at, by mouse, keyboard or pad. */
+.class-tile:is(:hover, :focus-visible, [data-pad-focus]) {
+  z-index: 20;
+}
+
+.class-tile:is(:hover, :focus-visible, [data-pad-focus])::after {
+  content: attr(data-name);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 5px);
+  translate: -50% 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #0f0c0a;
+  color: #f4efe6;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+}

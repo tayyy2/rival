@@ -1,0 +1,7 @@
+// node run.cjs <concurrency> <timeoutSec> <gpu:0|1> <key=url>...   waits for a "DONE <key>" log line, then closes the Chrome it started
+const {spawn}=require('child_process'),fs=require('fs');const S=__dirname.replace(/\\/g,'/');const [,,c,to,gpu,...jobs]=process.argv;
+const L=S+'/conv/log.txt';const start=fs.existsSync(L)?fs.statSync(L).size:0;const T='~'+process.pid;const read=()=>{const b=fs.existsSync(L)?fs.readFileSync(L):Buffer.alloc(0);return b.subarray(Math.min(start,b.length)).toString('utf8')};
+const one=(j,i)=>new Promise(r=>{const k=j.slice(0,j.indexOf('=')),u=j.slice(j.indexOf('=')+1);const t0=Date.now();
+ const p=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--user-data-dir='+S+'/prof/'+process.pid+'_'+i,'--window-size=1600,900','--no-first-run',...(gpu==='1'?['--use-angle=d3d11','--enable-gpu','--ignore-gpu-blocklist']:[]),u+(u.includes('?')?'&':'?')+'key='+k+'&tag='+T],{stdio:'ignore'});
+ const h=setInterval(()=>{const ok=read().split('\n').some(l=>l.trim()==='DONE '+k+T);if(ok||Date.now()-t0>to*1000){clearInterval(h);spawn('taskkill',['/PID',String(p.pid),'/T','/F'],{stdio:'ignore'}).on('close',()=>{console.log(k,ok?'done':'TIMEOUT',((Date.now()-t0)/1000).toFixed(1)+'s');r()})}},250)});
+(async()=>{const q=[...jobs];await Promise.all(Array.from({length:+c},async(_,i)=>{while(q.length)await one(q.shift(),i)}));console.log(read().split('\n').filter(l=>!l.startsWith('DONE')).join('\n').slice(0,900000))})();

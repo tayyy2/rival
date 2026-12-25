@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Strike } from '../animation/poseTrack';
 import { ARENA_RADIUS, PillarObstacle } from '../types';
 
 // 14-node Verlet active humanoid ragdoll skeleton indices
@@ -113,6 +114,29 @@ export class ActiveRagdoll {
   public weaponDir = new THREE.Vector3(0, 0.56, 0.82);
   public weaponEdge = new THREE.Vector3(0, -0.82, 0.56);
   public useTwoHandGrip = true;
+  /**
+   * Where the left hand holds the weapon, in metres at fighter scale 1 measured from the right hand:
+   * positive = towards the pommel/butt, negative = towards the tip, null = left hand free.
+   */
+  public leftGrip: number | null = null;
+  /** Metres the weapon is pushed forward through the right hand, at scale 1. */
+  public gripSlide = 0;
+  /** 0 = eyes on the rival, 1 = the head hangs and turns with the body (hit, reeling, lying down). */
+  public headLoose = 0;
+
+  /** Weapon axes of the left hand, or thumb side and fingers of an empty one. */
+  public leftDir = new THREE.Vector3(0, 1, 0);
+  public leftEdge = new THREE.Vector3(0, 0, 1);
+  /** 0 = clenched, 1 = open hand. */
+  public openL = 0;
+  public openR = 0;
+  /** 0 = standing foot, 1 = foot follows the shin. */
+  public kickL = 0;
+  public kickR = 0;
+  /** Radians the body is turned away from where the fighter faces, in spinning moves. */
+  public spin = 0;
+  /** Limb that does the hitting in the current move. */
+  public strike: Strike = 'right';
 
   // Flowing 8-node Verlet scarf ribbon
   public hasScarf: boolean;
@@ -169,6 +193,22 @@ export class ActiveRagdoll {
     }
   }
 
+  public stopMotion(): void {
+    for (let i = 0; i < NODE_COUNT; i++) this.prev[i].copy(this.pos[i]);
+  }
+
+  /** Moves the whole body without adding velocity (used by the blink step). */
+  public translate(dx: number, dy: number, dz: number): void {
+    for (let i = 0; i < NODE_COUNT; i++) {
+      this.pos[i].x += dx;
+      this.pos[i].y += dy;
+      this.pos[i].z += dz;
+      this.prev[i].x += dx;
+      this.prev[i].y += dy;
+      this.prev[i].z += dz;
+    }
+  }
+
   public applyImpulse(
     vx: number,
     vy: number,
@@ -194,6 +234,25 @@ export class ActiveRagdoll {
       this.prev[i].x -= vx * weight * scaleStep + sx;
       this.prev[i].y -= vy * weight * scaleStep + sy;
       this.prev[i].z -= vz * weight * scaleStep;
+    }
+  }
+
+  /** Sends the whole body off at one velocity in m/s. */
+  public launch(vx: number, vy: number, vz: number, dt = 1 / 60): void {
+    for (let i = 0; i < NODE_COUNT; i++) {
+      this.prev[i].set(this.pos[i].x - vx * dt, this.pos[i].y - vy * dt, this.pos[i].z - vz * dt);
+    }
+  }
+
+  /** Topples the body head first towards (nx, nz), `rate` in radians per second. */
+  public topple(nx: number, nz: number, rate: number, dt = 1 / 60): void {
+    const hip = this.pos[BONE.PELVIS];
+    for (let i = 0; i < NODE_COUNT; i++) {
+      const up = this.pos[i].y - hip.y;
+      const ahead = (this.pos[i].x - hip.x) * nx + (this.pos[i].z - hip.z) * nz;
+      this.prev[i].x -= nx * up * rate * dt;
+      this.prev[i].z -= nz * up * rate * dt;
+      this.prev[i].y += ahead * rate * dt;
     }
   }
 

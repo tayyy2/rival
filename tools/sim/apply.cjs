@@ -1,0 +1,2 @@
+// apply.cjs '<json {cls:{maxHp,damageMul}}>'
+const fs=require('fs');const P=JSON.parse(process.argv[2]);const p='src/game/types.ts';let s=fs.readFileSync(p,'utf8');for(const c in P){const i=s.search(new RegExp("id: '"+c+"',\\s+name: '\\w+',\\s+role"));if(i<0)throw c;let t=s.slice(i);t=t.replace(/maxHp: [\d.]+/,'maxHp: '+P[c].maxHp).replace(/damageMul: [\d.]+/,'damageMul: '+(+P[c].damageMul.toFixed(2)));s=s.slice(0,i)+t}fs.writeFileSync(p,s);

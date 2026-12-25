@@ -1,0 +1,2 @@
+S=@TOOLS@; cd "@REPO@"; NODE_PATH="$PWD/node_modules" node_modules/.bin/esbuild $S/anim/reach.ts --bundle --log-override:empty-import-meta=silent --outfile=$S/anim/reach.js --log-level=error || exit 1
+J=(); for i in 0 1 2 3 4; do J+=("rc$i=http://127.0.0.1:4599/s/anim/reach.html?part=$i,5&cls=$1"); done; node $S/run_big.cjs 5 80 1 "${J[@]}" > $S/anim/reach.txt; grep -c " R" $S/anim/reach.txt; grep -v " R" $S/anim/reach.txt | head

@@ -1,11 +1,385 @@
 import * as THREE from 'three';
-import { FIGHTER_PROFILES, FighterClass } from '../types';
+import { ATTACK_DEFS, AttackDef, AttackKind, FIGHTER_CLASSES, FIGHTER_PROFILES, FighterClass, HeavyVariant } from '../types';
 import { BONE } from '../physics/ragdoll';
+import { contactTime } from '../combat/attack';
+import { getAttackDef } from '../weapons/attacks';
+import { BLINKS, writeBlink } from './blinks';
+import { MANNERS, breathe, linger } from './manners';
+import { MOVESETS, Moveset } from './movesets';
+import { ULTIMATE_MOVES } from './ultimateMoves';
+import { getWeaponSpec } from '../weapons/definitions';
+import {
+  HitLevel, Planter, clearFloor, dressPair, ReactionInput, createPlanter, plantFeet, reactionFeet, writeBlockHit, writeGetup, writeHit,
+  writeRecoil, writeStagger,
+} from './reactions';
+import { CH, GripState, LEFT, Pair, Pose, POSE_SIZE, PoseKey, PoseTrack, RIGHT, Strike, V3, applyKey, createPose, hump, mixPose, smooth } from './poseTrack';
+
+type Anim =
+  | 'idle'
+  | 'run'
+  | 'dodge'
+  | 'jump'
+  | 'land'
+  | 'blink'
+  | 'air_light'
+  | 'air_heavy'
+  | HeavyVariant
+  | 'guard'
+  | 'parry'
+  | 'light1'
+  | 'light2'
+  | 'light3'
+  | 'heavy1'
+  | 'rising_fang'
+  | 'meteor_breaker'
+  | 'phantom_thrust'
+  | 'riposte'
+  | 'ultimate'
+  | 'enemy_windup'
+  | 'enemy_slash'
+  | 'throw'
+  | 'throw_miss'
+  | 'thrown'
+  | 'hit'
+  | 'getup'
+  | 'block_hit'
+  | 'recoil'
+  | 'stagger'
+  | 'exhausted'
+  | 'victory';
+
+const ATTACKS: ReadonlySet<string> = new Set<AttackKind>([
+  'light1',
+  'light2',
+  'light3',
+  'heavy1',
+  'rising_fang',
+  'meteor_breaker',
+  'phantom_thrust',
+  'riposte',
+  'air_light',
+  'air_heavy',
+  'ultimate',
+  'dash_heavy',
+  'charged',
+  'heavy_forward',
+  'heavy_back',
+  'heavy_side',
+]);
+
+const UPPER_ARM = 0.31;
+const FOREARM = 0.29;
+const ARM_REACH = 0.585;
+const LEG = 0.45;
+const LEG_REACH = 0.885;
+const SHOULDER = 0.22;
+const SPINE = 0.45;
+const FOOT_Y = 0.085;
+/** Point in the throw at which an empty grab turns into 'throw_miss'. */
+const MISS_FROM = 0.25;
+
+const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
+const lerp = (a: number, b: number, u: number) => a + (b - a) * u;
+
+interface CompiledMoveset {
+  set: Moveset;
+  ready: Pose;
+  carry: Pose;
+  sprint: Pose;
+  guard: Pose;
+  tired: Pose;
+  victory: Pose;
+  parry: PoseTrack;
+  throw: PoseTrack;
+  attacks: Record<AttackKind, PoseTrack>;
+}
+
+function compile(cls: FighterClass): CompiledMoveset {
+  const set = MOVESETS[cls];
+  const still = (key: PoseKey): Pose => {
+    const p = createPose();
+    p[CH.Y] = 0.86;
+    applyKey(p, key);
+    return p;
+  };
+  const ready = still(set.ready);
+  const carry = still(set.carry);
+  const blade = getWeaponSpec(cls).bladeLength;
+  const attacks = Object.fromEntries(
+    (Object.keys(ATTACK_DEFS) as AttackKind[]).map((kind) => {
+      const def = getAttackDef(cls, kind);
+      const air = kind.startsWith('air_');
+      const swing = { mass: set.mass, blade, butt: set.butt, contact: contactTime(def), grounded: !air, pair: set.pair };
+      return [kind, new PoseTrack(kind === 'ultimate' ? ULTIMATE_MOVES[cls] : set.attacks[kind], air ? carry : ready, ready, set.stance, def, kind === 'ultimate' ? null : swing)];
+    })
+  ) as Record<AttackKind, PoseTrack>;
+  return {
+    set,
+    ready,
+    carry,
+    sprint: still(set.sprint),
+    guard: still(set.guard),
+    tired: still(set.tired),
+    victory: still(set.victory),
+    parry: new PoseTrack(set.parry, ready, ready, set.stance, null),
+    throw: new PoseTrack(set.throw, ready, ready, set.stance, null),
+    attacks,
+  };
+}
+
+const compiled = Object.fromEntries(FIGHTER_CLASSES.map((c) => [c, compile(c)])) as Record<FighterClass, CompiledMoveset>;
+
+/** What the writer remembers per fighter so that changing animation never snaps. */
+interface Memory {
+  time: number;
+  anim: Anim;
+  t: number;
+  x: number;
+  z: number;
+  /** Ground velocity in the fighter's own frame (right, forward), metres per second. */
+  vx: number;
+  vz: number;
+  gait: number;
+  /** Speeding up and slowing down in the fighter's own frame, m/s². */
+  ax: number;
+  az: number;
+  current: Pose;
+  from: Pose;
+  blendStart: number;
+  blendFor: number;
+  startX: number;
+  startZ: number;
+  /** Time the current animation began, and which blow it answers. */
+  since: number;
+  hitSeq: number;
+  planter: Planter;
+  /** Extra metres the current blow is stretched towards the rival. */
+  stretch: number;
+  /** How far the swing has to come down to meet the rival, and over what length of weapon. */
+  aimDrop: number;
+  aimLever: number;
+}
+
+const memories = new WeakMap<THREE.Vector3[], Memory>();
+
+/** Rough length of the reactions, for callers that jump straight into the middle of one. */
+const REACTION_TIME: Partial<Record<Anim, number>> = { hit: 0.45, block_hit: 0.25, recoil: 0.42, stagger: 1.2, getup: 0.7 };
+
+/** Seconds needed to flow from any pose into the given animation. */
+function blendTime(anim: Anim): number {
+  if (anim === 'hit' || anim === 'block_hit' || anim === 'recoil') return 0.035;
+  if (anim === 'getup') return 0;
+  if (anim === 'blink' || anim === 'parry' || anim === 'thrown') return 0.05;
+  if (anim === 'jump' || anim === 'land' || anim === 'dodge' || anim === 'stagger' || anim.startsWith('throw')) return 0.08;
+  if (ATTACKS.has(anim)) return 0.1;
+  if (anim === 'victory') return 0.5;
+  return anim === 'guard' ? 0.11 : 0.2;
+}
+
+const _pose = createPose();
+const _carry = createPose();
+const _foot: V3 = [0, 0, 0];
+const _hip: V3 = [0, 0, 0];
+const _chest: V3 = [0, 0, 0];
+const _r: V3 = [0, 0, 0];
+const _l: V3 = [0, 0, 0];
+const _sr: V3 = [0, 0, 0];
+const _sl: V3 = [0, 0, 0];
+const _joint: V3 = [0, 0, 0];
+
+/** Feet on the ground, before kicks lift them off it. */
+function trackFeet(p: Pose, track: PoseTrack, sec: number, lunge: number): void {
+  track.footAt('L', sec, lunge, _foot);
+  for (let i = 0; i < 3; i++) p[CH.FL + i] = _foot[i];
+  track.footAt('R', sec, lunge, _foot);
+  for (let i = 0; i < 3; i++) p[CH.FR + i] = _foot[i];
+}
+
+function liftKicks(p: Pose): void {
+  for (const [foot, kick, weight] of [[CH.FL, CH.KL, CH.WL], [CH.FR, CH.KR, CH.WR]]) {
+    const w = p[weight];
+    if (w <= 0) continue;
+    for (let i = 0; i < 3; i++) p[foot + i] = lerp(p[foot + i], p[kick + i] + (i === 2 ? p[CH.Z] : 0), w);
+  }
+}
+
+/** Commits more or less body to the blow, depending on where the rival will be when it lands. */
+function stretchToTarget(p: Pose, mem: Memory, track: PoseTrack, sec: number, contact: number, lunge: number, dist: number, dt: number): void {
+  if (sec < contact) {
+    let want = 0;
+    if (dist > 0 && track.reach > 0) {
+      const left = Math.max(0, contact - Math.max(sec, 0)) * lunge;
+      // Edge a hand deep in the body, not merely touching it
+      want = clamp(dist - left - 0.1 - track.reach, -0.16, 0.42);
+    }
+    mem.stretch = dt < 0 || sec < 0.02 ? want : mem.stretch + (want - mem.stretch) * Math.min(1, dt * 16);
+  }
+  const more = mem.stretch * track.drive(sec);
+  if (more === 0) return;
+  p[CH.Z] += more * 0.8;
+  p[CH.LN] += more * 0.28;
+  p[CH.Y] -= Math.max(0, more) * 0.2;
+  const front = p[CH.FL + 2] > p[CH.FR + 2] ? CH.FL : CH.FR;
+  p[front + 2] += more * 0.75;
+}
+
+const _aim = createPose();
+
+/** Turns the plane of the swing down onto a rival below or on the floor, or up to one in the air. */
+function aimAtHeight(p: Pose, mem: Memory, track: PoseTrack, def: AttackDef, sec: number, left: number, dist: number, height: number, weapon: { blade: number; pair?: Pair }, grounded: boolean, dt: number): void {
+  const contact = contactTime(def);
+  track.sample(contact, _aim);
+  const q = _aim;
+  const strike = track.strikeOf(contact);
+  const kick = strike === 'footL' ? CH.KL : strike === 'footR' ? CH.KR : -1;
+  const { hand, d } = strike === 'left' ? LEFT : RIGHT;
+  const bare = kick >= 0 || weapon.pair === 'fists';
+  const blade = bare ? 0 : weapon.blade;
+  const flat = Math.hypot(q[d], q[d + 2]) || 1e-3;
+  if (sec < contact || dt < 0) {
+    // Where the weapon would pass the rival, had nothing been changed
+    const handX = q[hand];
+    const handY = kick >= 0 ? q[kick + 1] + FOOT_Y : q[CH.Y] + SPINE * 0.97 + q[hand + 1];
+    const handZ = q[CH.Z] + q[CH.LN] * 0.75 + q[hand + 2];
+    const ahead = Math.max(0.35, dist - left) - handZ;
+    const along = clamp((-handX * q[d] + ahead * q[d + 2]) / (flat * flat), 0, blade);
+    const y = handY + q[d + 1] * along;
+    // A lying body is a thin target, a standing one spans the whole trunk
+    const lying = smooth((0.75 - height) / 0.35) * (grounded ? 1 : 0);
+    const over = y - clamp(y, height - lerp(0.35, 0.06, lying), height + lerp(0.32, 0.08, lying));
+    const want = clamp(over, -0.6, 1.5);
+    const rate = dt < 0 ? 1 : Math.min(1, dt * 24);
+    mem.aimDrop += (want - mem.aimDrop) * rate;
+    mem.aimLever += (Math.max(0.45, along * flat) - mem.aimLever) * rate;
+  }
+  const w = hump(sec, contact - 0.14, contact - 0.012, def.activeEnd, def.activeEnd + 0.26);
+  const drop = mem.aimDrop * w;
+  if (Math.abs(drop) < 0.02) return;
+
+  // Knees and back take the first share, the arms the next, the angle of the swing the rest
+  const down = Math.max(0, drop);
+  const crouch = grounded ? Math.min(0.3, down * (kick >= 0 ? 0.2 : 0.42)) : 0;
+  p[CH.Y] -= crouch;
+  if (kick >= 0) {
+    p[kick + 1] = Math.max(0.02, p[kick + 1] - drop);
+    return;
+  }
+  const fold = Math.min(0.24, down * 0.28);
+  p[CH.LN] += fold;
+  if (bare) {
+    const rest = clamp(drop - crouch - fold * 0.3, -0.45, 0.6);
+    p[hand + 1] -= rest;
+    p[(hand === CH.R ? CH.L : CH.R) + 1] -= rest * 0.4;
+    return;
+  }
+  const arms = clamp(drop * 0.3, -0.18, 0.24);
+  p[CH.R + 1] -= arms;
+  p[CH.L + 1] -= arms * 0.8;
+  const turn = clamp(Math.atan((drop - crouch - fold * 0.3 - arms) / mem.aimLever), -0.6, 1.15);
+  const kx = q[d + 2] / flat;
+  const kz = -q[d] / flat;
+  const cos = Math.cos(turn);
+  const sin = Math.sin(turn);
+  for (const o of [CH.D, CH.E, CH.LD, CH.LE]) {
+    const x = p[o];
+    const y = p[o + 1];
+    const z = p[o + 2];
+    const k = (kx * x + kz * z) * (1 - cos);
+    p[o] = x * cos - kz * y * sin + kx * k;
+    p[o + 1] = y * cos + (kz * x - kx * z) * sin;
+    p[o + 2] = z * cos + kx * y * sin + kz * k;
+  }
+  if (grounded) clearFloor(p, blade);
+}
+
+function setFeet(p: Pose, lx: number, ly: number, lz: number, rx: number, ry: number, rz: number): void {
+  p[CH.FL] = lx;
+  p[CH.FL + 1] = ly;
+  p[CH.FL + 2] = lz;
+  p[CH.FR] = rx;
+  p[CH.FR + 1] = ry;
+  p[CH.FR + 2] = rz;
+}
+
+function standOn(p: Pose, m: Moveset, spread = 1): void {
+  const { L, R } = m.stance;
+  setFeet(p, L[0], 0, L[1] * spread, R[0], 0, R[1] * spread);
+}
+
+interface Gait {
+  phase: number;
+  dirX: number;
+  dirZ: number;
+  stride: number;
+  lift: number;
+  /** How much of the fighting stance survives, 1 = shuffling in guard, 0 = feet under the hips. */
+  keep: number;
+  /** Extra heel kick and knee drive of a sprint, 0..1. */
+  drive: number;
+}
+
+/** Legs walk in the direction the body really travels, so strafing and backing off do not moonwalk. */
+function stepFeet(p: Pose, m: Moveset, g: Gait): void {
+  const { L, R } = m.stance;
+  const foot = (phi: number, base: [number, number], o: number) => {
+    const s = Math.sin(phi);
+    const c = Math.cos(phi);
+    // The heel kicks up early in the swing, then the knee carries the foot through
+    const up = Math.max(0, c) * (1 + g.drive * Math.max(0, -s) * 0.8);
+    const forward = s * g.stride + (s > 0 ? s * 0.06 * g.drive : 0);
+    p[o] = base[0] * lerp(0.75, 1, g.keep) * (1 - g.drive * 0.3) + g.dirX * forward;
+    p[o + 1] = up * g.lift;
+    p[o + 2] = base[1] * g.keep + g.dirZ * forward - (1 - g.keep) * 0.05;
+  };
+  foot(g.phase, L, CH.FL);
+  foot(g.phase + Math.PI, R, CH.FR);
+}
+
+/** Knees drawn up on the way, legs reaching for the ground just before touching it. */
+function airborneFeet(p: Pose, m: Moveset, height: number, vy: number, strike: number): void {
+  const off = smooth(height / 0.3);
+  if (off <= 0) return;
+  const tuck = clamp(0.55 + vy * 0.05, 0.3, 0.8) * (1 - strike * 0.55);
+  const lead = [0.12, tuck * 0.48, 0.2 + strike * 0.12];
+  const rear = [0.12, tuck * 0.3 + 0.1, -0.22 - strike * 0.1];
+  const leftLeads = m.stance.L[1] > m.stance.R[1];
+  const left = leftLeads ? lead : rear;
+  const right = leftLeads ? rear : lead;
+  for (let i = 0; i < 3; i++) {
+    p[CH.FL + i] = lerp(p[CH.FL + i], i === 0 ? -left[0] : left[i], off);
+    p[CH.FR + i] = lerp(p[CH.FR + i], right[i], off);
+  }
+}
+
+/** Muscles at their limit: the body sinks in and starts to shake the longer the blow is held. */
+function strain(p: Pose, held: number, time: number): void {
+  const load = smooth(held / 0.9);
+  const shake = 0.0035 + 0.006 * load;
+  p[CH.Y] -= 0.035 * load;
+  p[CH.TW] *= 1 + 0.1 * load;
+  p[CH.R] += Math.sin(time * 71) * shake;
+  p[CH.R + 1] += Math.sin(time * 83 + 1) * shake;
+  p[CH.L] += Math.sin(time * 77 + 2) * shake;
+  p[CH.L + 1] += Math.sin(time * 67) * shake;
+  p[CH.LN] += 0.02 * load + Math.sin(time * 59) * shake * 0.4;
+}
+
+/** One spring off both feet, out of reach again. `since` counts from the moment of contact. */
+function hopBack(p: Pose, since: number): void {
+  const u = clamp((since - 0.02) / 0.28, 0, 1);
+  const up = Math.sin(u * Math.PI);
+  const land = Math.sin(clamp((since - 0.28) / 0.22, 0, 1) * Math.PI);
+  p[CH.Y] += up * 0.05 - land * 0.1;
+  p[CH.LN] += up * 0.12 + land * 0.06;
+  p[CH.FL + 1] += up * 0.13;
+  p[CH.FR + 1] += Math.sin(clamp(u * 1.25, 0, 1) * Math.PI) * 0.1;
+  p[CH.FL + 2] += up * 0.12;
+  p[CH.FR + 2] += up * 0.12;
+}
 
 /**
- * Generates an anatomical martial-arts pose in world space with realistic
- * human swordsmanship (two-handed tsuka grip, proper blade pitch, edge alignment,
- * hip-driven cuts, and natural footwork).
+ * Writes the target pose of one fighter in world space. The moves themselves live in movesets.ts; this turns
+ * them into 14 joint targets with solid footwork, arms that always reach, and smooth changes between moves.
  */
 export function writeMartialPose(
   out: THREE.Vector3[],
@@ -15,1001 +389,558 @@ export function writeMartialPose(
   yaw: number,
   scale: number,
   state: {
-    anim:
-      | 'idle'
-      | 'run'
-      | 'dodge'
-      | 'guard'
-      | 'parry'
-      | 'light1'
-      | 'light2'
-      | 'light3'
-      | 'heavy1'
-      | 'rising_fang'
-      | 'meteor_breaker'
-      | 'phantom_thrust'
-      | 'riposte'
-      | 'ultimate'
-      | 'enemy_windup'
-      | 'enemy_slash'
-      | 'stagger'
-      | 'exhausted'
-      | 'victory';
+    anim: Anim;
     t: number;
+    /** 1 = full jog, up to 1.6 in a sprint. */
     speedRatio: number;
     time: number;
     isBrute?: boolean;
     twoHanded?: boolean;
     fighterClass?: FighterClass;
+    /** Vertical speed in m/s while airborne (positive = rising). */
+    verticalSpeed?: number;
     weaponDirOut?: THREE.Vector3;
     weaponEdgeOut?: THREE.Vector3;
+    /** The fighter's ragdoll: receives how hands and feet are held in this pose. */
+    ragdollOut?: GripState;
+    /** How hard the blow was, 0..1, and where it came from (+1 = this fighter's right, 0 = front). */
+    hitPower?: number;
+    hitSide?: number;
+    hitLevel?: HitLevel;
+    hitBack?: boolean;
+    /** Changes with every blow, so that a new one restarts the reaction. */
+    hitSeq?: number;
+    /** Distance to the rival in metres; attacks step in deeper or hold back to land on them. */
+    targetDist?: number;
+    /** Height of the rival's chest above this fighter's root, metres. Strikes reach down or up to it. */
+    targetHeight?: number;
+    getupFrom?: 'back' | 'front';
+    /** Seconds a heavy blow has been held back. */
+    charge?: number;
   }
 ): void {
-  const s = scale;
+  const cls = state.fighterClass ?? (state.twoHanded === false ? 'warden' : 'ronin');
+  const c = compiled[cls];
+  const m = c.set;
+  const { anim, time } = state;
   const sinY = Math.sin(yaw);
   const cosY = Math.cos(yaw);
-  const twoHand = state.twoHanded !== false;
 
-  const setLocal = (idx: number, lx: number, ly: number, lz: number) => {
-    const wx = rootX + (-lx * cosY + lz * sinY) * s;
-    const wy = rootY + ly * s;
-    const wz = rootZ + (lx * sinY + lz * cosY) * s;
-    out[idx].set(wx, wy, wz);
+  // ---- What happened since the last call for this fighter
+  let mem = memories.get(out);
+  const dt = mem ? time - mem.time : -1;
+  const continuous = mem !== undefined && dt >= 0 && dt < 0.06 && Math.hypot(rootX - mem.x, rootZ - mem.z) < 0.6;
+  if (!mem) {
+    mem = {
+      time, anim, t: state.t, x: rootX, z: rootZ, vx: 0, vz: 0, gait: 0, ax: 0, az: 0,
+      current: createPose(), from: createPose(), blendStart: -1, blendFor: 0, startX: rootX, startZ: rootZ,
+      since: time, hitSeq: 0, planter: createPlanter(), stretch: 0, aimDrop: 0, aimLever: 1,
+    };
+    memories.set(out, mem);
+  }
+  const hitSeq = state.hitSeq ?? 0;
+  const reactionTime = REACTION_TIME[anim];
+  if (!continuous) {
+    mem.since = time - (reactionTime ? state.t * reactionTime : 0);
+    mem.planter.on = false;
+    mem.vx = 0;
+    mem.vz = state.speedRatio * 4;
+    mem.ax = 0;
+    mem.az = 0;
+    mem.gait = time * 11;
+    mem.blendFor = 0;
+    mem.startX = rootX;
+    mem.startZ = rootZ;
+  } else if (dt > 1e-5) {
+    const wx = (rootX - mem.x) / dt;
+    const wz = (rootZ - mem.z) / dt;
+    const k = Math.min(1, dt * 14);
+    const dvx = (-wx * cosY + wz * sinY - mem.vx) * k;
+    const dvz = (wx * sinY + wz * cosY - mem.vz) * k;
+    mem.vx += dvx;
+    mem.vz += dvz;
+    mem.ax += (dvx / dt - mem.ax) * Math.min(1, dt * 12);
+    mem.az += (dvz / dt - mem.az) * Math.min(1, dt * 12);
+  }
+  const struckAgain = reactionTime !== undefined && hitSeq !== mem.hitSeq;
+  if (continuous && (anim !== mem.anim || state.t < mem.t - 0.25 || struckAgain)) {
+    mem.since = time;
+    mem.from.set(mem.current);
+    mem.blendStart = time;
+    mem.blendFor = blendTime(anim);
+    mem.startX = rootX;
+    mem.startZ = rootZ;
+  }
+  mem.time = time;
+  mem.anim = anim;
+  mem.hitSeq = hitSeq;
+  mem.t = state.t;
+  mem.x = rootX;
+  mem.z = rootZ;
+  const speed = Math.hypot(mem.vx, mem.vz);
+  const dirX = speed > 0.2 ? mem.vx / speed : 0;
+  const dirZ = speed > 0.2 ? mem.vz / speed : 1;
+
+  // ---- The pose
+  const p = _pose;
+  p.fill(0, CH.HX);
+  let planted = 0;
+  const manner = MANNERS[cls];
+  const vy = state.verticalSpeed ?? 0;
+  const reaction = (): ReactionInput => {
+    // A square hit still turns the body a little, and not twice the same way
+    const side = clamp(state.hitSide ?? 0, -1, 1);
+    return {
+      sec: time - mem!.since,
+      t: clamp(state.t, 0, 1),
+      power: clamp(state.hitPower ?? 0.4, 0, 1),
+      side: Math.abs(side) < 0.2 ? (hitSeq % 2 ? -0.3 : 0.3) : side,
+      level: state.hitLevel ?? 'mid',
+      back: state.hitBack === true,
+      ready: c.ready,
+      guard: c.guard,
+      tired: c.tired,
+      stance: m.stance,
+      blade: getWeaponSpec(cls).bladeLength,
+      butt: m.butt,
+      pair: m.pair,
+    };
   };
+  let strike: Strike = 'right';
+  const attack = ATTACKS.has(anim) ? (anim as AttackKind) : anim.startsWith('enemy_') ? 'light1' : null;
+  if (attack) {
+    const def = getAttackDef(cls, attack);
+    let sec = state.t * def.duration;
+    if (anim === 'enemy_windup') sec = state.t * def.windup * 0.8;
+    else if (anim === 'enemy_slash') sec = def.windup * 0.8 + state.t * (def.activeEnd - def.windup * 0.8);
+    const track = c.attacks[attack];
+    track.sample(sec, p);
+    strike = track.strikeOf(sec);
+    // Feet stay planted for as much of the lunge as the body has really covered (rivals block the way)
+    let lunge = attack === 'ultimate' || attack.startsWith('air_') ? 0 : (Math.max(0, def.lungeSpeed) * FIGHTER_PROFILES[cls].speedMul) / scale;
+    if (continuous && lunge > 0) {
+      const expected = (clamp(sec, def.windup * 0.5, def.activeEnd) - def.windup * 0.5) * lunge * scale;
+      const moved = (rootX - mem.startX) * sinY + (rootZ - mem.startZ) * cosY;
+      if (expected > 0.05) lunge *= clamp(moved / expected, 0, 1);
+    }
+    trackFeet(p, track, sec, lunge);
+    const reachFor = (state.targetDist ?? 0) / scale;
+    if (state.targetHeight !== undefined && attack !== 'ultimate') {
+      const left = Math.max(0, contactTime(def) - Math.max(sec, def.windup * 0.5)) * lunge;
+      aimAtHeight(p, mem, track, def, sec, left, reachFor, state.targetHeight / scale, { blade: getWeaponSpec(cls).bladeLength, pair: m.pair }, rootY <= 0.02, continuous ? dt : -1);
+    }
+    stretchToTarget(p, mem, track, sec, contactTime(def), lunge, reachFor, continuous ? dt : -1);
+    if (rootY > 0) {
+      airborneFeet(p, m, rootY, vy, smooth((sec - def.windup * 0.8) / (def.activeEnd - def.windup)));
+    }
+    liftKicks(p);
+    if (state.charge !== undefined) strain(p, state.charge, time);
+    if (attack === 'heavy_side') planted = 0.08;
+    else if (attack === 'heavy_back') hopBack(p, sec - contactTime(def));
+  } else if (anim === 'parry') {
+    c.parry.sample(state.t, p);
+    standOn(p, m, 1.2);
+  } else if (anim === 'throw') {
+    c.throw.sample(state.t, p);
+    trackFeet(p, c.throw, state.t, 0);
+    liftKicks(p);
+  } else if (anim === 'throw_miss') {
+    // Hands close on nothing and the weight carries on over the front foot
+    const u = clamp(state.t, 0, 1);
+    c.throw.sample(MISS_FROM, _carry);
+    mixPose(_carry, c.ready, smooth((u - 0.35) / 0.65), p);
+    const fall = Math.sin(Math.min(1, u * 1.15) * Math.PI);
+    p[CH.LN] += 0.16 * fall;
+    p[CH.SD] = Math.sin(u * Math.PI * 2) * 0.06;
+    p[CH.Y] -= 0.08 * fall;
+    p[CH.TW] -= 26 * fall;
+    p[CH.L + 1] -= 0.16 * fall;
+    trackFeet(p, c.throw, MISS_FROM, 0);
+    const back = smooth((u - 0.5) / 0.5);
+    const { L, R } = m.stance;
+    const stumble = Math.sin(clamp(u / 0.4, 0, 1) * Math.PI) * 0.09;
+    setFeet(p, lerp(p[CH.FL], L[0], back), Math.sin(back * Math.PI) * 0.05, lerp(p[CH.FL + 2], L[1], back),
+      lerp(p[CH.FR], R[0], smooth(u / 0.4)), stumble, lerp(p[CH.FR + 2], R[1] + 0.2 * (1 - back), smooth(u / 0.4)));
+  } else if (anim === 'thrown') {
+    // Collar goes forward, hips stay behind, toes scrape along
+    const pull = smooth(state.t / 0.35);
+    const lift = smooth((state.t - 0.35) / 0.65);
+    p.set(c.tired);
+    p[CH.Y] = lerp(0.84, 0.72, pull) + lift * 0.1;
+    p[CH.LN] = lerp(0.05, 0.38, pull);
+    p[CH.SD] = 0.1 * lift;
+    p[CH.TW] = lerp(0, 34, pull);
+    p[CH.HOLD] = 0;
+    p[CH.R] = 0.4;
+    p[CH.R + 1] = -0.34 + lift * 0.1;
+    p[CH.R + 2] = 0.12;
+    p[CH.L] = -0.26;
+    p[CH.L + 1] = -0.12 - 0.1 * pull;
+    p[CH.L + 2] = 0.46;
+    // Weapon trails wide and level, clear of the ground
+    p[CH.D] = 0.9;
+    p[CH.D + 1] = 0.3;
+    p[CH.D + 2] = 0.3;
+    dressPair(p, m.pair, c.ready);
+    setFeet(p, -0.13, 0.04 + lift * 0.1, lerp(0.15, -0.26, pull), 0.15, lift * 0.05, lerp(-0.2, -0.42, pull));
+  } else if (anim === 'guard') {
+    p.set(c.guard);
+    breathe(p, manner, time, 0.5);
+    const walk = state.speedRatio > 0.06 ? clamp(speed / 0.8, 0, 1) : 0;
+    standOn(p, m, 1.18);
+    if (walk > 0) {
+      mem.gait += clamp(dt, 0, 0.05) * (4.5 + speed * 2.4);
+      stepFeet(p, m, { phase: mem.gait, dirX, dirZ, stride: 0.17 * walk, lift: 0.06 * walk, keep: 1, drive: 0 });
+    }
+  } else if (anim === 'run') {
+    const sp = clamp(state.speedRatio, 0, 1);
+    const sprint = smooth((state.speedRatio - 1.1) / 0.4) * clamp(dirZ, 0, 1);
+    mixPose(c.carry, c.sprint, sprint, p);
+    mem.gait += clamp(dt, 0, 0.05) * (6.5 + sp * 6 + sprint * 1.5) * manner.cadence;
+    stepFeet(p, m, {
+      phase: mem.gait,
+      dirX,
+      dirZ,
+      stride: (0.2 + sp * 0.26 + sprint * 0.1) / manner.cadence,
+      lift: (0.05 + sp * 0.15 + sprint * 0.14) * manner.lift,
+      keep: 1 - sp * 0.85 - sprint * 0.12,
+      drive: sprint,
+    });
+    const bob = Math.abs(Math.sin(mem.gait));
+    p[CH.Y] += 0.02 - (0.015 + bob * 0.045 * manner.bob) * sp + (1 - bob) * 0.03 * sprint * manner.bob;
+    p[CH.LN] = lerp(c.ready[CH.LN], p[CH.LN] + manner.lean, sp * Math.max(0, dirZ)) - Math.max(0, -dirZ) * 0.04;
+    p[CH.SD] = dirX * 0.07 * sp + Math.sin(mem.gait) * 0.018 * manner.roll * sp;
+    // Shoulders counter the legs, and a free arm swings with them
+    const swing = Math.sin(mem.gait);
+    p[CH.TW] += swing * (7 + sprint * 8) * manner.roll * sp;
+    p[CH.R + 1] += (bob - 0.5) * (0.02 + 0.03 * m.mass) * sp;
+    if (p[CH.HOLD] < 0.5 && cls !== 'warden') {
+      p[CH.L + 2] -= swing * (0.16 + sprint * 0.12) * sp;
+      p[CH.L + 1] -= swing * 0.1 * sprint;
+      if (m.pair) {
+        p[CH.R + 2] += swing * (0.16 + sprint * 0.12) * sp;
+        p[CH.R + 1] += swing * 0.1 * sprint;
+      }
+    }
+  } else if (anim === 'jump') {
+    p.set(c.carry);
+    const rising = clamp(vy / 5, -1, 1);
+    p[CH.LN] = lerp(0.14, 0.03, (rising + 1) / 2);
+    p[CH.Y] = 0.88;
+    p[CH.R + 1] += 0.06 - rising * 0.05;
+    if (p[CH.HOLD] < 0.5 && cls !== 'warden') {
+      p[CH.L] = -0.42;
+      p[CH.L + 1] = -0.02 - rising * 0.1;
+      p[CH.L + 2] = 0.2;
+    }
+    standOn(p, m);
+    airborneFeet(p, m, Math.max(rootY, 0.12), vy, vy < -2 ? 0.3 : 0);
+  } else if (anim === 'land') {
+    // Knees give way first, then push back up to the ready stance
+    const down = Math.sin(clamp(state.t, 0, 1) ** 0.6 * Math.PI);
+    mixPose(c.carry, c.ready, smooth(state.t), p);
+    p[CH.Y] = lerp(c.ready[CH.Y], 0.62 - 0.06 * m.mass, down);
+    p[CH.LN] = lerp(c.ready[CH.LN], 0.25 + 0.05 * m.mass, down);
+    // The weapon arrives a moment after the body
+    p[CH.R + 1] -= (0.03 + 0.09 * m.mass) * Math.sin(clamp(state.t * 1.4 - 0.15, 0, 1) * Math.PI);
+    standOn(p, m, 1.25);
+  } else if (anim === 'blink') {
+    const style = BLINKS[cls];
+    p.set(c[style.base]);
+    standOn(p, m);
+    writeBlink(p, style, clamp(state.t, 0, 1), dirX, dirZ);
+  } else if (anim === 'dodge') {
+    // One long low step in the direction of travel, weapon pulled in close
+    const burst = Math.sin(clamp(state.t, 0, 1) * Math.PI);
+    p.set(c.carry);
+    p[CH.Y] = lerp(0.76, 0.65, burst);
+    p[CH.LN] = 0.12 + dirZ * 0.16 * burst;
+    p[CH.SD] = dirX * 0.17 * burst;
+    if (cls === 'warden') for (let i = 0; i < 3; i++) p[CH.L + i] = c.guard[CH.L + i];
+    // The foot on the side of travel reaches out, the other one pushes off
+    const reach = 0.24 + burst * 0.22;
+    const rightLeads = Math.abs(dirX) > 0.4 ? dirX > 0 : m.stance.R[1] > m.stance.L[1];
+    const lead = rightLeads ? CH.FR : CH.FL;
+    const push = rightLeads ? CH.FL : CH.FR;
+    const leadSide = rightLeads ? 1 : -1;
+    p[lead] = leadSide * 0.12 + dirX * reach;
+    p[lead + 1] = 0.05 * burst;
+    p[lead + 2] = dirZ * reach;
+    p[push] = -leadSide * 0.12 - dirX * reach * 0.6;
+    p[push + 1] = 0;
+    p[push + 2] = -dirZ * reach;
+  } else if (anim === 'getup') {
+    writeGetup(p, reaction(), state.getupFrom ?? 'back');
+  } else if (anim === 'block_hit') {
+    // The shove carries the braced feet along the stone
+    writeBlockHit(p, reaction());
+    standOn(p, m, 1.3);
+  } else if (anim === 'hit' || anim === 'recoil' || anim === 'stagger') {
+    const r = reaction();
+    if (anim === 'hit') writeHit(p, r);
+    else if (anim === 'recoil') writeRecoil(p, r);
+    else writeStagger(p, r);
+    // Feet go looking for the falling weight, then for the stance
+    const settle = anim === 'stagger' ? 0 : smooth((r.t - 0.5) / 0.4);
+    const reach = (1 - settle) * 0.8;
+    reactionFeet(p, m.stance, lerp(1.2, 1, settle), p[CH.SD] * reach, (p[CH.Z] + p[CH.LN] * 0.35) * reach);
+    planted = anim === 'stagger' ? 0.085 : lerp(0.09, 0.06, settle);
+  } else if (anim === 'exhausted') {
+    const pant = Math.sin(time * 6.5);
+    p.set(c.tired);
+    p[CH.Y] += pant * 0.012;
+    p[CH.LN] += pant * 0.012;
+    standOn(p, m);
+  } else if (anim === 'victory') {
+    p.set(c.victory);
+    breathe(p, manner, time);
+    standOn(p, m, 0.45);
+  } else {
+    p.set(c.ready);
+    standOn(p, m);
+    linger(p, manner, time, time - mem.since);
+  }
+  if (anim === 'run' || anim === 'idle' || anim === 'guard') {
+    // Starting, stopping and turning: the chest is late, and the knees take what is left
+    const push = clamp(mem.az * 0.005, -0.13, 0.1);
+    p[CH.LN] += push;
+    p[CH.SD] += clamp(mem.ax * 0.003, -0.07, 0.07);
+    p[CH.Y] -= Math.max(0, -push) * 0.45 + Math.abs(mem.ax) * 0.0006;
+    if (anim === 'idle') p[m.stance.L[1] > m.stance.R[1] ? CH.FL + 2 : CH.FR + 2] += Math.max(0, -push);
+  }
 
-  // Smooth step helper for natural acceleration / deceleration
-  const ss = (x: number) => {
-    const c = Math.max(0, Math.min(1, x));
-    return c * c * (3 - 2 * c);
+  if (planted > 0 && continuous) {
+    const ground = { x: rootX, z: rootZ, sin: sinY, cos: cosY, scale, vx: mem.vx / scale, vz: mem.vz / scale };
+    plantFeet(mem.planter, p, mem.current, ground, dt, planted, anim === 'stagger' ? 0.2 : anim === 'heavy_side' ? 0.11 : 0.13);
+  } else {
+    mem.planter.on = false;
+  }
+
+  // ---- Flow out of whatever the fighter was doing before
+  const blend = mem.blendFor > 0 ? (time - mem.blendStart) / mem.blendFor : 1;
+  if (blend < 1) {
+    mixPose(mem.from, p, smooth(blend), mem.current);
+    if (mem.planter.on) for (let i = CH.FL; i < CH.HX; i++) mem.current[i] = p[i];
+  } else {
+    for (let i = 0; i < POSE_SIZE; i++) mem.current[i] = p[i];
+    mem.blendFor = 0;
+  }
+  const spin = (mem.current[CH.SPIN] * Math.PI) / 180;
+  if (spin !== 0) {
+    // Feet skim over the ground while the body whirls round
+    const lift = Math.abs(Math.sin(spin / 2)) * 0.05;
+    mem.current[CH.FL + 1] += lift;
+    mem.current[CH.FR + 1] += lift;
+  }
+  solve(out, mem.current, rootX, rootY, rootZ, Math.sin(yaw + spin), Math.cos(yaw + spin), scale, m.pair, state);
+  if (state.ragdollOut) {
+    state.ragdollOut.spin = spin;
+    state.ragdollOut.strike = strike;
+    if (cls === 'warden') state.ragdollOut.openL = 0;
+  }
+}
+
+function pullWithin(target: V3, from: V3, reach: number): number {
+  const dx = target[0] - from[0];
+  const dy = target[1] - from[1];
+  const dz = target[2] - from[2];
+  const len = Math.hypot(dx, dy, dz);
+  if (len <= reach) return 0;
+  const k = reach / len;
+  target[0] = from[0] + dx * k;
+  target[1] = from[1] + dy * k;
+  target[2] = from[2] + dz * k;
+  return len - reach;
+}
+
+/** Middle joint of a two-bone limb bending towards the pole direction. */
+function bend(a: V3, b: V3, la: number, lb: number, px: number, py: number, pz: number, out: V3): void {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const dz = b[2] - a[2];
+  const len = Math.hypot(dx, dy, dz) || 1e-4;
+  const d = clamp(len, Math.abs(la - lb) + 0.02, la + lb - 0.002);
+  const nx = dx / len;
+  const ny = dy / len;
+  const nz = dz / len;
+  const k = px * nx + py * ny + pz * nz;
+  const qx = px - k * nx;
+  const qy = py - k * ny;
+  const qz = pz - k * nz;
+  const along = (la * la - lb * lb + d * d) / (2 * d);
+  const off = Math.sqrt(Math.max(0, la * la - along * along)) / (Math.hypot(qx, qy, qz) || 1);
+  out[0] = a[0] + nx * along + qx * off;
+  out[1] = a[1] + ny * along + qy * off;
+  out[2] = a[2] + nz * along + qz * off;
+}
+
+/** An empty hand: fingers along the forearm, thumb on the asked side, or up and inwards the way arms hang. */
+function turnHand(p: Pose, d: number, e: number, elbow: THREE.Vector3, hand: THREE.Vector3, sinY: number, cosY: number, sideSign: number, palm: number): void {
+  const wx = hand.x - elbow.x;
+  const wz = hand.z - elbow.z;
+  const f = _joint;
+  f[0] = -wx * cosY + wz * sinY;
+  f[1] = hand.y - elbow.y;
+  f[2] = wx * sinY + wz * cosY;
+  const n = Math.hypot(f[0], f[1], f[2]) || 1;
+  for (let i = 0; i < 3; i++) f[i] /= n;
+  const own = 1 - Math.min(1, Math.hypot(p[d], p[d + 1], p[d + 2]));
+  p[d] -= sideSign * 0.35 * own;
+  p[d + 1] += own;
+  // The palm leads when the wrist is bent back
+  const bent = palm * 0.85;
+  f[0] *= 1 - bent;
+  f[1] = f[1] * (1 - bent) + bent;
+  f[2] *= 1 - bent;
+  const len = Math.hypot(f[0], f[1], f[2]) || 1;
+  const k = (p[d] * f[0] + p[d + 1] * f[1] + p[d + 2] * f[2]) / len;
+  for (let i = 0; i < 3; i++) {
+    p[e + i] = f[i] / len;
+    p[d + i] -= k * p[e + i];
+  }
+}
+
+function solve(
+  out: THREE.Vector3[],
+  p: Pose,
+  rootX: number,
+  rootY: number,
+  rootZ: number,
+  sinY: number,
+  cosY: number,
+  scale: number,
+  pair: Pair | undefined,
+  state: { weaponDirOut?: THREE.Vector3; weaponEdgeOut?: THREE.Vector3; ragdollOut?: GripState }
+): void {
+  const put = (idx: number, x: number, y: number, z: number) => {
+    out[idx].set(rootX + (-x * cosY + z * sinY) * scale, rootY + y * scale, rootZ + (x * sinY + z * cosY) * scale);
   };
-  const lp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const putV = (idx: number, v: V3) => put(idx, v[0], v[1], v[2]);
 
-  // Grounded Chūdan-no-kamae (Middle Guard) — natural human dueling posture
-  const breath = Math.sin(state.time * 2.2) * 0.016;
-  const sway = Math.sin(state.time * 1.15) * 0.018;
-  let hipY = 0.89 + breath;
-  let leanZ = 0.06;
-  let twistX = sway * 0.45;
+  // ---- Spine
+  const lean = p[CH.LN];
+  const sideLean = p[CH.SD];
+  _hip[0] = -sideLean * 0.3;
+  _hip[1] = p[CH.Y];
+  _hip[2] = p[CH.Z] - lean * 0.25; // Hips go back as the chest goes forward, which keeps the balance
+  const lie = p[CH.LIE];
+  const rise = Math.sqrt(Math.max(lerp(0.05, 0.001, lie), SPINE * SPINE - lean * lean - sideLean * sideLean));
+  _chest[0] = _hip[0] + sideLean;
+  _chest[1] = _hip[1] + rise;
+  _chest[2] = _hip[2] + lean;
+  putV(BONE.PELVIS, _hip);
+  putV(BONE.CHEST, _chest);
+  // Upright, the neck stays level over the shoulders; on the ground it lies in line with the spine
+  const along = (from: number, upright: number, spine: number, length: number) => from + lerp(upright, (spine / SPINE) * length, lie);
+  const neckX = along(_chest[0], sideLean * 0.25, sideLean, 0.155);
+  const neckY = along(_chest[1], 0.155, rise, 0.155);
+  const neckZ = along(_chest[2], lean * 0.25, lean, 0.155);
+  const jerk = Math.hypot(p[CH.HX], p[CH.HZ]);
+  put(BONE.NECK, neckX + p[CH.HX] * 0.25, neckY, neckZ + p[CH.HZ] * 0.25);
+  put(
+    BONE.HEAD,
+    along(neckX, sideLean * 0.1, sideLean, 0.205) + p[CH.HX],
+    along(neckY, 0.205, rise, 0.205) - jerk * 0.3,
+    along(neckZ, lean * 0.15 + 0.02, lean, 0.205) + p[CH.HZ]
+  );
 
-  // Right hand holds upper hilt near tsuba at center-right in front of navel/solar plexus
-  let lShX = -0.22, lShY = 1.34, lShZ = 0.05;
-  let lElX = -0.32, lElY = 1.11, lElZ = 0.25;
-  let lHaX = -0.22, lHaY = 1.16, lHaZ = 0.44;
+  // ---- Shoulders and hands
+  const turn = (p[CH.TW] * Math.PI) / 180;
+  const sx = Math.cos(turn) * SHOULDER;
+  const sz = Math.sin(turn) * SHOULDER;
+  const drop = sideLean * 0.35;
+  _sr[0] = _chest[0] + sx;
+  _sr[1] = _chest[1] - drop;
+  _sr[2] = _chest[2] - sz;
+  _sl[0] = _chest[0] - sx;
+  _sl[1] = _chest[1] + drop;
+  _sl[2] = _chest[2] + sz;
 
-  let rShX = 0.22, rShY = 1.34, rShZ = 0.05;
-  let rElX = 0.28, rElY = 1.12, rElZ = 0.22;
-  let rHaX = twoHand ? 0.06 : 0.28;
-  let rHaY = twoHand ? 1.07 + breath * 0.5 : 1.06 + breath * 0.5;
-  let rHaZ = twoHand ? 0.41 : 0.27;
+  const hold = p[CH.HOLD] > 0.5;
+  const grip = p[CH.G];
+  for (let i = 0; i < 3; i++) {
+    _r[i] = _chest[i] + p[CH.R + i];
+    _l[i] = _chest[i] + p[CH.L + i];
+  }
+  // Both hands have to reach: shift the whole weapon rather than stretching an arm off the grip
+  if (hold) {
+    for (let k = 0; k < 3; k++) {
+      pullWithin(_r, _sr, ARM_REACH);
+      for (let i = 0; i < 3; i++) _l[i] = _r[i] - p[CH.D + i] * grip;
+      const bx = _l[0];
+      const by = _l[1];
+      const bz = _l[2];
+      if (pullWithin(_l, _sl, ARM_REACH) <= 0) break;
+      _r[0] += _l[0] - bx;
+      _r[1] += _l[1] - by;
+      _r[2] += _l[2] - bz;
+    }
+    for (let i = 0; i < 3; i++) _l[i] = _r[i] - p[CH.D + i] * grip;
+  }
+  pullWithin(_r, _sr, ARM_REACH);
+  pullWithin(_l, _sl, ARM_REACH);
+  putV(BONE.SH_L, _sl);
+  putV(BONE.SH_R, _sr);
+  putV(BONE.HA_L, _l);
+  putV(BONE.HA_R, _r);
 
-  // Blade local direction (grip -> tip) and cutting-edge normal (+Z on blade geometry)
-  let wDx = twoHand ? -0.05 : -0.06;
-  let wDy = twoHand ? 0.56 + breath * 0.4 : 0.14;
-  let wDz = twoHand ? 0.82 : 0.99;
+  // ---- Elbows hang below the hands, or lift out to the side for high guards
+  const elbow = (idx: number, sh: V3, hand: V3, sideSign: number, lift: number) => {
+    const high = clamp((hand[1] - sh[1]) * 1.6, 0, 0.7);
+    bend(sh, hand, UPPER_ARM, FOREARM, sideSign * (0.35 + lift * 0.9 + high * 0.5), -1 + lift * 1.1, -0.25 + high * 1.1, _joint);
+    putV(idx, _joint);
+  };
+  elbow(BONE.EL_R, _sr, _r, 1, p[CH.ER]);
+  elbow(BONE.EL_L, _sl, _l, -1, p[CH.EL]);
 
-  // Edge faces forward/downward in Chūdan (ready to slice downward along the centerline)
-  let wEx = 0;
-  let wEy = -0.82;
-  let wEz = 0.56;
-
-  // Right foot forward in classic sword stance (for spear+shield: left foot slightly forward)
-  let lKnX = -0.15, lKnY = 0.48, lKnZ = twoHand ? -0.08 : 0.16;
-  let lFtX = -0.17, lFtY = 0.085, lFtZ = twoHand ? -0.24 : 0.22;
-  let rKnX = 0.15, rKnY = 0.48, rKnZ = twoHand ? 0.16 : -0.06;
-  let rFtX = 0.17, rFtY = 0.085, rFtZ = twoHand ? 0.22 : -0.24;
-
-  const p = state.t;
-
-  if (state.anim === 'run') {
-    const cyc = state.time * (6.6 + state.speedRatio * 2.8);
-    const sp = Math.min(1, state.speedRatio);
-    const bob = Math.abs(Math.sin(cyc)) * 0.055 * sp;
-    hipY = 0.86 + bob;
-    leanZ = 0.18 * sp;
-    const stride = Math.sin(cyc) * 0.39 * sp;
-    const liftL = Math.max(0, Math.cos(cyc)) * 0.2 * sp;
-    const liftR = Math.max(0, -Math.cos(cyc)) * 0.2 * sp;
-
-    lKnZ = stride * 0.7 + 0.1;
-    lFtZ = stride - 0.06;
-    lFtY = 0.085 + liftL;
-    lKnY = 0.47 + liftL * 0.52;
-
-    rKnZ = -stride * 0.7 + 0.1;
-    rFtZ = -stride - 0.06;
-    rFtY = 0.085 + liftR;
-    rKnY = 0.47 + liftR * 0.52;
-
-    // Ready athletic carry — sword held diagonally across right flank forward, NEVER behind back
-    if (twoHand) {
-      rHaX = 0.18;
-      rHaY = 1.04 + bob * 0.5;
-      rHaZ = 0.38;
-      rElX = 0.34;
-      rElY = 1.1;
-      rElZ = 0.14;
-      wDx = 0.38;
-      wDy = 0.44;
-      wDz = 0.81;
-      wEx = 0.22;
-      wEy = -0.84;
-      wEz = 0.49;
-    } else {
-      // Warden jogs with spear pointed forward & shield up
-      rHaX = 0.28;
-      rHaY = 1.04;
-      rHaZ = 0.24;
-      rElX = 0.36;
-      rElY = 1.08;
-      rElZ = 0.02;
-      lHaX = -0.24;
-      lHaY = 1.16;
-      lHaZ = 0.46;
-      lElX = -0.34;
-      lElY = 1.12;
-      lElZ = 0.28;
-      wDx = -0.05;
-      wDy = 0.22;
-      wDz = 0.97;
-      wEx = 0;
-      wEy = -0.97;
-      wEz = 0.22;
-    }
-    twistX = stride * 0.08;
-  } else if (state.anim === 'dodge') {
-    const roll = Math.sin(p * Math.PI);
-    hipY = 0.62 - roll * 0.12;
-    leanZ = 0.44;
-    lFtZ = -0.34;
-    rFtZ = 0.18;
-    lFtY = 0.18;
-    rFtY = 0.12;
-    // Tuck weapon safely in front across ribs during combat sidestep
-    rHaX = 0.24;
-    rHaY = 0.98;
-    rHaZ = 0.34;
-    rElX = 0.38;
-    rElY = 1.05;
-    rElZ = 0.14;
-    wDx = -0.58;
-    wDy = 0.34;
-    wDz = 0.74;
-    wEx = 0;
-    wEy = -0.88;
-    wEz = 0.44;
-    if (!twoHand) {
-      lHaX = -0.28;
-      lHaY = 1.04;
-      lHaZ = 0.42;
-    }
-  } else if (state.anim === 'guard') {
-    // Uke-nagashi: solid cross-diagonal two-handed ward catching steel on the forte
-    hipY = 0.8;
-    leanZ = -0.02;
-    if (twoHand) {
-      rHaX = -0.04;
-      rHaY = 1.32;
-      rHaZ = 0.42;
-      rElX = 0.26;
-      rElY = 1.18;
-      rElZ = 0.26;
-      wDx = 0.68;
-      wDy = 0.64;
-      wDz = 0.36;
-      wEx = -0.24;
-      wEy = 0.56;
-      wEz = 0.79;
-    } else {
-      lHaX = -0.06;
-      lHaY = 1.26;
-      lHaZ = 0.56;
-      lElX = -0.26;
-      lElY = 1.18;
-      lElZ = 0.34;
-      rHaX = 0.32;
-      rHaY = 1.14;
-      rHaZ = 0.18;
-      rElX = 0.4;
-      rElY = 1.02;
-      rElZ = -0.02;
-      wDx = -0.14;
-      wDy = 0.12;
-      wDz = 0.98;
-      wEx = 0;
-      wEy = -0.98;
-      wEz = 0.12;
-    }
-    rFtZ = 0.32;
-    lFtZ = -0.34;
-  } else if (state.anim === 'parry') {
-    // Suriage deflection beat: sharp diagonal intercept driving upward-across centerline
-    const beat = ss(Math.min(1, p * 2.2));
-    hipY = 0.81;
-    leanZ = 0.14;
-    twistX = lp(0.14, -0.16, beat);
-    if (twoHand) {
-      rHaX = lp(-0.18, 0.22, beat);
-      rHaY = lp(1.18, 1.48, beat);
-      rHaZ = lp(0.38, 0.52, beat);
-      rElX = lp(0.18, 0.34, beat);
-      rElY = lp(1.12, 1.28, beat);
-      rElZ = 0.26;
-      wDx = lp(-0.56, 0.36, beat);
-      wDy = lp(0.62, 0.84, beat);
-      wDz = lp(0.55, 0.4, beat);
-      wEx = lp(0.4, -0.35, beat);
-      wEy = 0.24;
-      wEz = 0.88;
-    } else {
-      lHaX = 0.04;
-      lHaY = 1.32;
-      lHaZ = 0.68;
-      lElX = -0.22;
-      lElY = 1.22;
-      lElZ = 0.44;
-      rHaX = 0.34;
-      rHaY = 1.2;
-      rHaZ = 0.22;
-      wDx = -0.12;
-      wDy = 0.22;
-      wDz = 0.96;
-      wEx = 0;
-      wEy = -0.96;
-      wEz = 0.22;
-    }
-    rFtZ = 0.36;
-    lFtZ = -0.32;
-  } else if (state.anim === 'light1') {
-    // Kesa-giri: authentic two-handed high-right to low-left diagonal cut
-    if (p < 0.34) {
-      const w = ss(p / 0.34);
-      hipY = lp(0.89, 0.94, w);
-      leanZ = lp(0.06, -0.09, w);
-      twistX = lp(0, 0.24, w);
-      rHaX = lp(0.06, 0.3, w);
-      rHaY = lp(1.07, 1.62, w);
-      rHaZ = lp(0.41, 0.2, w);
-      rElX = lp(0.28, 0.42, w);
-      rElY = lp(1.12, 1.48, w);
-      rElZ = lp(0.22, 0.12, w);
-      wDx = lp(-0.05, 0.22, w);
-      wDy = lp(0.56, 0.82, w);
-      wDz = lp(0.82, -0.52, w);
-      wEx = lp(0, -0.2, w);
-      wEy = lp(-0.82, 0.52, w);
-      wEz = lp(0.56, 0.83, w);
-      rFtZ = lp(0.22, 0.3, w);
-      lFtZ = -0.28;
-    } else if (p < 0.64) {
-      const sw = ss((p - 0.34) / 0.3);
-      hipY = lp(0.94, 0.78, sw);
-      leanZ = lp(-0.09, 0.24, sw);
-      twistX = lp(0.24, -0.22, sw);
-      rHaX = lp(0.3, -0.28, sw);
-      rHaY = lp(1.62, 0.94, sw);
-      rHaZ = lp(0.2, 0.54, sw);
-      rElX = lp(0.42, -0.04, sw);
-      rElY = lp(1.48, 1.06, sw);
-      rElZ = lp(0.12, 0.34, sw);
-      wDx = lp(0.22, -0.52, sw);
-      wDy = lp(0.82, -0.24, sw);
-      wDz = lp(-0.52, 0.82, sw);
-      // Edge slices cleanly forward-down-left
-      wEx = -0.62;
-      wEy = -0.68;
-      wEz = 0.38;
-      rFtZ = lp(0.3, 0.42, sw);
-      lFtZ = -0.34;
-    } else {
-      const rec = ss((p - 0.64) / 0.36);
-      hipY = lp(0.78, 0.84, rec);
-      leanZ = lp(0.24, 0.14, rec);
-      twistX = lp(-0.22, -0.1, rec);
-      rHaX = lp(-0.28, -0.18, rec);
-      rHaY = lp(0.94, 0.98, rec);
-      rHaZ = lp(0.54, 0.46, rec);
-      rElX = -0.02;
-      rElY = 1.08;
-      rElZ = 0.3;
-      wDx = lp(-0.52, -0.38, rec);
-      wDy = lp(-0.24, 0.08, rec);
-      wDz = lp(0.82, 0.92, rec);
-      wEx = -0.4;
-      wEy = -0.78;
-      wEz = 0.42;
-      rFtZ = 0.38;
-      lFtZ = -0.32;
-    }
-  } else if (state.anim === 'light2') {
-    // Gyaku-kesa: crisp low-left to high-right diagonal return slash
-    if (p < 0.3) {
-      const w = ss(p / 0.3);
-      hipY = lp(0.84, 0.78, w);
-      leanZ = lp(0.1, 0.18, w);
-      twistX = lp(-0.08, -0.26, w);
-      rHaX = lp(-0.18, -0.36, w);
-      rHaY = lp(0.98, 0.88, w);
-      rHaZ = lp(0.46, 0.24, w);
-      rElX = -0.12;
-      rElY = 1.02;
-      rElZ = 0.24;
-      wDx = lp(-0.38, -0.74, w);
-      wDy = lp(0.08, -0.32, w);
-      wDz = lp(0.92, 0.58, w);
-      wEx = 0.52;
-      wEy = 0.68;
-      wEz = 0.52;
-      rFtZ = 0.3;
-      lFtZ = -0.28;
-    } else if (p < 0.64) {
-      const sw = ss((p - 0.3) / 0.34);
-      hipY = lp(0.78, 0.88, sw);
-      leanZ = lp(0.18, 0.2, sw);
-      twistX = lp(-0.26, 0.24, sw);
-      rHaX = lp(-0.36, 0.34, sw);
-      rHaY = lp(0.88, 1.44, sw);
-      rHaZ = lp(0.24, 0.52, sw);
-      rElX = lp(-0.12, 0.44, sw);
-      rElY = lp(1.02, 1.28, sw);
-      rElZ = lp(0.24, 0.28, sw);
-      wDx = lp(-0.74, 0.56, sw);
-      wDy = lp(-0.32, 0.54, sw);
-      wDz = lp(0.58, 0.62, sw);
-      // Edge flipped upward-right!
-      wEx = 0.58;
-      wEy = 0.72;
-      wEz = 0.36;
-      rFtZ = 0.4;
-      lFtZ = -0.32;
-    } else {
-      const rec = ss((p - 0.64) / 0.36);
-      hipY = lp(0.88, 0.86, rec);
-      leanZ = lp(0.2, 0.1, rec);
-      twistX = lp(0.24, 0.1, rec);
-      rHaX = lp(0.34, 0.22, rec);
-      rHaY = lp(1.44, 1.26, rec);
-      rHaZ = lp(0.52, 0.42, rec);
-      rElX = 0.36;
-      rElY = 1.2;
-      rElZ = 0.24;
-      wDx = lp(0.56, 0.24, rec);
-      wDy = lp(0.54, 0.58, rec);
-      wDz = lp(0.62, 0.77, rec);
-      wEx = 0.35;
-      wEy = 0.45;
-      wEz = 0.82;
-      rFtZ = 0.34;
-      lFtZ = -0.3;
-    }
-  } else if (state.anim === 'light3') {
-    // Ichimonji / Do-giri: heavy hip-driven horizontal cleave (NO impossible 360° arm spin!)
-    if (p < 0.36) {
-      const w = ss(p / 0.36);
-      hipY = lp(0.86, 0.82, w);
-      leanZ = lp(0.08, -0.06, w);
-      twistX = lp(0, 0.36, w);
-      rHaX = lp(0.18, 0.46, w);
-      rHaY = lp(1.18, 1.24, w);
-      rHaZ = lp(0.4, 0.08, w);
-      rElX = lp(0.32, 0.54, w);
-      rElY = 1.2;
-      rElZ = lp(0.22, -0.06, w);
-      wDx = lp(0.24, 0.86, w);
-      wDy = lp(0.5, 0.16, w);
-      wDz = lp(0.82, -0.48, w);
-      wEx = -0.48;
-      wEy = 0.04;
-      wEz = 0.87;
-      rFtZ = 0.26;
-      lFtZ = -0.34;
-    } else if (p < 0.66) {
-      const sw = ss((p - 0.36) / 0.3);
-      hipY = lp(0.82, 0.76, sw);
-      leanZ = lp(-0.06, 0.28, sw);
-      twistX = lp(0.36, -0.34, sw);
-      const arc = lp(-0.95, 1.38, sw);
-      rHaX = Math.sin(arc) * -0.42 + 0.06;
-      rHaY = 1.18;
-      rHaZ = Math.cos(arc) * 0.48 + 0.08;
-      rElX = lp(0.54, -0.1, sw);
-      rElY = 1.16;
-      rElZ = lp(-0.06, 0.36, sw);
-      wDx = lp(0.86, -0.84, sw);
-      wDy = lp(0.16, -0.04, sw);
-      wDz = lp(-0.48, 0.54, sw);
-      // Edge slices dead-level left-across!
-      wEx = -0.9;
-      wEy = 0;
-      wEz = 0.44;
-      rFtZ = 0.48;
-      lFtZ = -0.38;
-    } else {
-      const rec = ss((p - 0.66) / 0.34);
-      hipY = lp(0.76, 0.84, rec);
-      leanZ = lp(0.28, 0.12, rec);
-      twistX = lp(-0.34, -0.12, rec);
-      rHaX = lp(-0.34, -0.16, rec);
-      rHaY = 1.12;
-      rHaZ = lp(0.2, 0.38, rec);
-      rElX = -0.12;
-      rElY = 1.14;
-      rElZ = 0.26;
-      wDx = lp(-0.84, -0.38, rec);
-      wDy = lp(-0.04, 0.28, rec);
-      wDz = lp(0.54, 0.88, rec);
-      wEx = -0.5;
-      wEy = -0.4;
-      wEz = 0.76;
-      rFtZ = 0.38;
-      lFtZ = -0.32;
-    }
-  } else if (state.anim === 'heavy1' || state.anim === 'meteor_breaker') {
-    // Jōdan-no-kamae: committed two-handed high overhead vertical cleave
-    if (p < 0.42) {
-      const w = ss(p / 0.42);
-      hipY = lp(0.89, 1.0, w);
-      leanZ = lp(0.06, -0.18, w);
-      rHaX = lp(0.06, 0.04, w);
-      rHaY = lp(1.07, 1.88, w);
-      rHaZ = lp(0.41, -0.02, w);
-      rElX = lp(0.28, 0.26, w);
-      rElY = lp(1.12, 1.62, w);
-      rElZ = lp(0.22, 0.08, w);
-      wDx = 0;
-      wDy = lp(0.56, 0.76, w);
-      wDz = lp(0.82, -0.64, w);
-      wEx = 0;
-      wEy = lp(-0.82, 0.64, w);
-      wEz = lp(0.56, 0.76, w);
-      rFtZ = 0.32;
-      lFtZ = -0.36;
-    } else if (p < 0.64) {
-      const slam = ss((p - 0.42) / 0.22);
-      hipY = lp(1.0, 0.72, slam);
-      leanZ = lp(-0.18, 0.4, slam);
-      rHaX = 0.02;
-      rHaY = lp(1.88, 0.78, slam);
-      rHaZ = lp(-0.02, 0.62, slam);
-      rElX = 0.2;
-      rElY = lp(1.62, 0.96, slam);
-      rElZ = lp(0.08, 0.4, slam);
-      wDx = 0;
-      wDy = lp(0.76, -0.32, slam);
-      wDz = lp(-0.64, 0.94, slam);
-      wEx = 0;
-      wEy = -0.94;
-      wEz = -0.32;
-      rFtZ = 0.48;
-      lFtZ = -0.4;
-    } else {
-      const rec = ss((p - 0.64) / 0.36);
-      hipY = lp(0.72, 0.85, rec);
-      leanZ = lp(0.4, 0.14, rec);
-      rHaX = 0.04;
-      rHaY = lp(0.78, 1.0, rec);
-      rHaZ = lp(0.62, 0.44, rec);
-      rElX = 0.24;
-      rElY = lp(0.96, 1.08, rec);
-      rElZ = 0.28;
-      wDx = 0;
-      wDy = lp(-0.32, 0.26, rec);
-      wDz = lp(0.94, 0.96, rec);
-      wEx = 0;
-      wEy = -0.96;
-      wEz = 0.26;
-      rFtZ = 0.36;
-      lFtZ = -0.32;
-    }
-  } else if (state.anim === 'rising_fang') {
-    // Kiri-age: low grounded coil exploding upward along centerline
-    if (p < 0.32) {
-      const w = ss(p / 0.32);
-      hipY = lp(0.86, 0.68, w);
-      leanZ = lp(0.08, 0.3, w);
-      rHaX = lp(0.06, 0.22, w);
-      rHaY = lp(1.07, 0.66, w);
-      rHaZ = lp(0.41, 0.3, w);
-      rElX = 0.3;
-      rElY = 0.86;
-      rElZ = 0.22;
-      wDx = 0.14;
-      wDy = lp(0.56, -0.58, w);
-      wDz = lp(0.82, 0.8, w);
-      wEx = 0;
-      wEy = 0.8;
-      wEz = 0.58;
-      rFtZ = 0.34;
-      lFtZ = -0.32;
-    } else if (p < 0.66) {
-      const up = ss((p - 0.32) / 0.34);
-      hipY = lp(0.68, 1.04, up);
-      leanZ = lp(0.3, -0.1, up);
-      rHaX = lp(0.22, 0.04, up);
-      rHaY = lp(0.66, 1.82, up);
-      rHaZ = lp(0.3, 0.44, up);
-      rElX = 0.22;
-      rElY = lp(0.86, 1.56, up);
-      rElZ = 0.3;
-      wDx = lp(0.14, 0, up);
-      wDy = lp(-0.58, 0.84, up);
-      wDz = lp(0.8, 0.54, up);
-      wEx = 0;
-      wEy = 0.54;
-      wEz = -0.84;
-      rFtZ = 0.38;
-      lFtZ = -0.3;
-    } else {
-      const rec = ss((p - 0.66) / 0.34);
-      hipY = lp(1.04, 0.89, rec);
-      leanZ = lp(-0.1, 0.08, rec);
-      rHaX = 0.04;
-      rHaY = lp(1.82, 1.24, rec);
-      rHaZ = 0.42;
-      wDx = 0;
-      wDy = lp(0.84, 0.58, rec);
-      wDz = lp(0.54, 0.81, rec);
-      wEx = 0;
-      wEy = -0.81;
-      wEz = 0.58;
-    }
-  } else if (state.anim === 'phantom_thrust' || state.anim === 'riposte') {
-    // Tsuki: crisp horizontal lunge thrust — blade DEAD LEVEL straight toward opponent!
-    if (p < 0.28) {
-      const w = ss(p / 0.28);
-      hipY = lp(0.86, 0.78, w);
-      leanZ = lp(0.06, -0.06, w);
-      rHaX = lp(0.06, 0.14, w);
-      rHaY = lp(1.07, 1.18, w);
-      rHaZ = lp(0.41, 0.08, w);
-      rElX = 0.3;
-      rElY = 1.14;
-      rElZ = lp(0.22, -0.14, w);
-      wDx = 0;
-      wDy = 0.05;
-      wDz = 0.99;
-      wEx = 0;
-      wEy = -0.99;
-      wEz = 0.05;
-      rFtZ = 0.28;
-      lFtZ = -0.34;
-    } else if (p < 0.62) {
-      const tr = ss((p - 0.28) / 0.34);
-      hipY = lp(0.78, 0.72, tr);
-      leanZ = lp(-0.06, 0.36, tr);
-      rHaX = twoHand ? 0.04 : 0.16;
-      rHaY = 1.24;
-      rHaZ = lp(0.08, 0.8, tr);
-      rElX = twoHand ? 0.18 : 0.22;
-      rElY = 1.24;
-      rElZ = lp(-0.14, 0.52, tr);
-      wDx = 0;
-      wDy = 0.03;
-      wDz = 1.0;
-      wEx = 0;
-      wEy = -1.0;
-      wEz = 0.03;
-      if (!twoHand) {
-        lHaX = -0.36;
-        lHaY = 1.12;
-        lHaZ = 0.14;
-      }
-      rFtZ = 0.56;
-      lFtZ = -0.46;
-    } else {
-      const rec = ss((p - 0.62) / 0.38);
-      hipY = lp(0.72, 0.86, rec);
-      leanZ = lp(0.36, 0.08, rec);
-      rHaX = twoHand ? 0.06 : 0.22;
-      rHaY = lp(1.24, 1.12, rec);
-      rHaZ = lp(0.8, 0.42, rec);
-      rElX = 0.26;
-      rElY = 1.14;
-      rElZ = lp(0.52, 0.22, rec);
-      wDx = 0;
-      wDy = lp(0.03, 0.46, rec);
-      wDz = lp(1.0, 0.88, rec);
-      wEx = 0;
-      wEy = -0.88;
-      wEz = 0.46;
-      rFtZ = 0.36;
-      lFtZ = -0.32;
-    }
-  } else if (state.anim === 'ultimate') {
-    const cls = state.fighterClass ?? 'ronin';
-    const arch = FIGHTER_PROFILES[cls].ultimateArchetype;
-    if (arch === 'iajutsu') {
-      // MOONBREAKER IAJUTSU: deep coiled battōjutsu crouch -> lightning wide horizontal draw -> still follow-through!
-      if (p < 0.38) {
-        const w = ss(p / 0.38);
-        hipY = lp(0.89, 0.62, w);
-        leanZ = lp(0.06, 0.36, w);
-        twistX = lp(0, -0.38, w);
-        rHaX = lp(0.06, -0.32, w);
-        rHaY = lp(1.07, 0.86, w);
-        rHaZ = lp(0.41, 0.28, w);
-        rElX = lp(0.28, -0.02, w);
-        rElY = lp(1.12, 0.98, w);
-        rElZ = lp(0.22, 0.26, w);
-        wDx = lp(-0.05, -0.78, w);
-        wDy = lp(0.56, 0.04, w);
-        wDz = lp(0.82, -0.62, w);
-        wEx = -0.3;
-        wEy = 0.0;
-        wEz = 0.95;
-        rFtZ = 0.44;
-        lFtZ = -0.44;
-      } else if (p < 0.56) {
-        const draw = ss((p - 0.38) / 0.18);
-        hipY = lp(0.62, 0.72, draw);
-        leanZ = lp(0.36, 0.26, draw);
-        twistX = lp(-0.38, 0.4, draw);
-        rHaX = lp(-0.32, 0.46, draw);
-        rHaY = lp(0.86, 1.14, draw);
-        rHaZ = lp(0.28, 0.22, draw);
-        rElX = lp(-0.02, 0.5, draw);
-        rElY = 1.12;
-        rElZ = lp(0.26, 0.02, draw);
-        wDx = lp(-0.78, 0.92, draw);
-        wDy = lp(0.04, 0.06, draw);
-        wDz = lp(-0.62, -0.38, draw);
-        wEx = 0.45;
-        wEy = 0;
-        wEz = 0.89;
-        rFtZ = 0.56;
-        lFtZ = -0.48;
-      } else {
-        // Heroic dead-still iajutsu follow-through while delayed echo slices detonate!
-        const rec = ss((p - 0.56) / 0.44);
-        hipY = lp(0.72, 0.8, rec);
-        leanZ = lp(0.26, 0.12, rec);
-        twistX = lp(0.4, 0.24, rec);
-        rHaX = lp(0.46, 0.34, rec);
-        rHaY = lp(1.14, 1.06, rec);
-        rHaZ = lp(0.22, 0.32, rec);
-        rElX = 0.42;
-        rElY = 1.12;
-        rElZ = 0.12;
-        wDx = lp(0.92, 0.78, rec);
-        wDy = lp(0.06, -0.14, rec);
-        wDz = lp(-0.38, 0.6, rec);
-        wEx = 0.36;
-        wEy = -0.4;
-        wEz = 0.84;
-        rFtZ = 0.46;
-        lFtZ = -0.4;
-      }
-    } else if (arch === 'cleave') {
-      // CRIMSON WORLD CLEAVE: soaring skyward apex holding 6.2m odachi overhead -> catastrophic ground slam!
-      if (p < 0.38) {
-        const rise = ss(p / 0.38);
-        hipY = lp(0.89, 1.48, rise);
-        leanZ = lp(0.06, -0.22, rise);
-        twistX = 0;
-        rHaX = 0.02;
-        rHaY = lp(1.07, 2.28, rise);
-        rHaZ = lp(0.41, -0.12, rise);
-        rElX = 0.2;
-        rElY = lp(1.12, 1.98, rise);
-        rElZ = 0.04;
-        wDx = 0;
-        wDy = lp(0.56, 0.94, rise);
-        wDz = lp(0.82, -0.34, rise);
-        wEx = 0;
-        wEy = lp(-0.82, 0.34, rise);
-        wEz = lp(0.56, 0.94, rise);
-        lKnY = lp(0.48, 0.96, rise);
-        lFtY = lp(0.085, 0.62, rise);
-        rKnY = lp(0.48, 1.06, rise);
-        rFtY = lp(0.085, 0.74, rise);
-      } else if (p < 0.52) {
-        const cleave = ss((p - 0.38) / 0.14);
-        hipY = lp(1.48, 0.68, cleave);
-        leanZ = lp(-0.22, 0.46, cleave);
-        rHaX = 0.02;
-        rHaY = lp(2.28, 0.74, cleave);
-        rHaZ = lp(-0.12, 0.68, cleave);
-        rElX = 0.2;
-        rElY = lp(1.98, 0.92, cleave);
-        rElZ = 0.42;
-        wDx = 0;
-        wDy = lp(0.94, -0.36, cleave);
-        wDz = lp(-0.34, 0.93, cleave);
-        wEx = 0;
-        wEy = -0.93;
-        wEz = -0.36;
-        rFtZ = 0.52;
-        lFtZ = -0.44;
-      } else {
-        const rec = ss((p - 0.52) / 0.48);
-        hipY = lp(0.68, 0.84, rec);
-        leanZ = lp(0.46, 0.16, rec);
-        rHaX = 0.04;
-        rHaY = lp(0.74, 0.98, rec);
-        rHaZ = lp(0.68, 0.46, rec);
-        rElX = 0.24;
-        rElY = lp(0.92, 1.08, rec);
-        rElZ = 0.3;
-        wDx = 0;
-        wDy = lp(-0.36, 0.18, rec);
-        wDz = lp(0.93, 0.98, rec);
-        wEx = 0;
-        wEy = -0.98;
-        wEz = 0.18;
-        rFtZ = 0.42;
-        lFtZ = -0.36;
-      }
-    } else if (arch === 'phalanx') {
-      // SOLAR PHALANX: brace shield & spear skyward summoning halo -> sharp forward command thrust!
-      if (p < 0.34) {
-        const raise = ss(p / 0.34);
-        hipY = lp(0.89, 0.84, raise);
-        leanZ = lp(0.06, -0.1, raise);
-        rHaX = lp(0.28, 0.34, raise);
-        rHaY = lp(1.06, 1.72, raise);
-        rHaZ = lp(0.27, 0.22, raise);
-        rElX = 0.38;
-        rElY = lp(1.12, 1.44, raise);
-        rElZ = 0.12;
-        lHaX = -0.1;
-        lHaY = 1.24;
-        lHaZ = 0.54;
-        wDx = 0.08;
-        wDy = lp(0.14, 0.96, raise);
-        wDz = lp(0.99, 0.24, raise);
-        wEx = 0;
-        wEy = -0.24;
-        wEz = 0.96;
-        rFtZ = -0.28;
-        lFtZ = 0.38;
-      } else {
-        const cmd = ss(Math.min(1, (p - 0.34) / 0.2));
-        hipY = 0.8;
-        leanZ = lp(-0.1, 0.26, cmd);
-        rHaX = lp(0.34, 0.2, cmd);
-        rHaY = lp(1.72, 1.28, cmd);
-        rHaZ = lp(0.22, 0.72, cmd);
-        rElX = lp(0.38, 0.28, cmd);
-        rElY = lp(1.44, 1.22, cmd);
-        rElZ = 0.38;
-        lHaX = -0.22;
-        lHaY = 1.2;
-        lHaZ = 0.52;
-        wDx = 0;
-        wDy = lp(0.96, 0.08, cmd);
-        wDz = lp(0.24, 0.99, cmd);
-        wEx = 0;
-        wEy = -0.99;
-        wEz = 0.08;
-        rFtZ = -0.26;
-        lFtZ = 0.42;
-      }
-    } else {
-      // BREAKER — TITAN EARTHSHAKER: deep charge -> soaring overhead hammer meteor slam!
-      if (p < 0.28) {
-        const coil = ss(p / 0.28);
-        hipY = lp(0.89, 0.68, coil);
-        leanZ = lp(0.06, 0.28, coil);
-        rHaX = 0.06;
-        rHaY = lp(1.07, 1.56, coil);
-        rHaZ = lp(0.41, 0.04, coil);
-        wDx = 0;
-        wDy = lp(0.56, 0.72, coil);
-        wDz = lp(0.82, -0.68, coil);
-        wEx = 0;
-        wEy = 0.68;
-        wEz = 0.72;
-      } else if (p < 0.44) {
-        const jump = ss((p - 0.28) / 0.16);
-        hipY = lp(0.68, 1.62, jump);
-        leanZ = lp(0.28, -0.26, jump);
-        rHaX = 0.04;
-        rHaY = lp(1.56, 2.38, jump);
-        rHaZ = lp(0.04, -0.14, jump);
-        wDx = 0;
-        wDy = lp(0.72, 0.88, jump);
-        wDz = lp(-0.68, -0.46, jump);
-        wEx = 0;
-        wEy = 0.46;
-        wEz = 0.88;
-        lKnY = lp(0.48, 1.15, jump);
-        lFtY = lp(0.085, 0.8, jump);
-        rKnY = lp(0.48, 1.15, jump);
-        rFtY = lp(0.085, 0.8, jump);
-      } else if (p < 0.54) {
-        const smash = ss((p - 0.44) / 0.1);
-        hipY = lp(1.62, 0.64, smash);
-        leanZ = lp(-0.26, 0.5, smash);
-        rHaX = 0.02;
-        rHaY = lp(2.38, 0.68, smash);
-        rHaZ = lp(-0.14, 0.72, smash);
-        wDx = 0;
-        wDy = lp(0.88, -0.4, smash);
-        wDz = lp(-0.46, 0.91, smash);
-        wEx = 0;
-        wEy = -0.91;
-        wEz = -0.4;
-        rFtZ = 0.5;
-        lFtZ = -0.42;
-      } else {
-        const rec = ss((p - 0.54) / 0.46);
-        hipY = lp(0.64, 0.82, rec);
-        leanZ = lp(0.5, 0.16, rec);
-        rHaX = 0.04;
-        rHaY = lp(0.68, 0.94, rec);
-        rHaZ = lp(0.72, 0.48, rec);
-        wDx = 0;
-        wDy = lp(-0.4, 0.14, rec);
-        wDz = lp(0.91, 0.99, rec);
-        wEx = 0;
-        wEy = -0.99;
-        wEz = 0.14;
-      }
-    }
-  } else if (state.anim === 'enemy_windup') {
-    const w = ss(Math.min(1, p));
-    hipY = lp(0.89, 0.98, w);
-    leanZ = -0.18 * w;
-    twistX = 0.22 * w;
-    rHaX = lp(0.08, 0.24, w);
-    rHaY = lp(1.12, 1.8, w);
-    rHaZ = lp(0.4, -0.06, w);
-    rElX = 0.36;
-    rElY = 1.56 + w * 0.12;
-    rElZ = 0.04;
-    wDx = lp(0, 0.2, w);
-    wDy = lp(0.56, 0.8, w);
-    wDz = lp(0.82, -0.56, w);
-    wEx = 0;
-    wEy = 0.56;
-    wEz = 0.82;
-    rFtZ = 0.3;
-    lFtZ = -0.34;
-  } else if (state.anim === 'enemy_slash') {
-    const sl = ss(Math.min(1, p));
-    hipY = lp(0.92, 0.78, sl);
-    leanZ = lp(-0.18, 0.34, sl);
-    twistX = lp(0.22, -0.22, sl);
-    rHaX = lp(0.24, -0.24, sl);
-    rHaY = lp(1.8, 0.88, sl);
-    rHaZ = lp(-0.06, 0.56, sl);
-    rElX = lp(0.36, 0.06, sl);
-    rElY = lp(1.56, 1.04, sl);
-    rElZ = lp(0.04, 0.36, sl);
-    wDx = lp(0.2, -0.44, sl);
-    wDy = lp(0.8, -0.28, sl);
-    wDz = lp(-0.56, 0.85, sl);
-    wEx = -0.4;
-    wEy = -0.84;
-    wEz = 0.32;
-    rFtZ = 0.42;
-    lFtZ = -0.34;
-  } else if (state.anim === 'stagger') {
-    const swayS = Math.sin(state.time * 9) * 0.035;
-    hipY = 0.72;
-    leanZ = -0.14;
-    rElX = 0.44 + swayS;
-    rElY = 1.06;
-    rElZ = -0.1;
-    rHaX = 0.5 + swayS;
-    rHaY = 0.94;
-    rHaZ = 0.14;
-    wDx = 0.42;
-    wDy = -0.68;
-    wDz = 0.6;
-    wEx = 0;
-    wEy = -0.6;
-    wEz = -0.68;
-    lElX = -0.4 - swayS;
-    lElY = 1.08;
-    lElZ = -0.06;
-    lHaX = -0.46 - swayS;
-    lHaY = 0.96;
-    lHaZ = 0.16;
-    rFtZ = 0.28;
-    lFtZ = -0.3;
-  } else if (state.anim === 'exhausted') {
-    const pant = Math.sin(state.time * 6.5) * 0.035;
-    hipY = 0.76 + pant * 0.5;
-    leanZ = 0.3;
-    rHaX = 0.18;
-    rHaY = 0.78;
-    rHaZ = 0.32;
-    wDx = 0.18;
-    wDy = -0.78;
-    wDz = 0.58;
-    wEx = 0;
-    wEy = -0.58;
-    wEz = -0.78;
-    lHaX = -0.22;
-    lHaY = 0.78;
-    lHaZ = 0.28;
-  } else if (state.anim === 'victory') {
-    // Dignified samurai / duelist rest stance — sword lowered diagonally at ease
-    const breathV = Math.sin(state.time * 2.2) * 0.018;
-    hipY = 0.92 + breathV;
-    leanZ = -0.03;
-    rHaX = 0.24;
-    rHaY = 1.02 + breathV;
-    rHaZ = 0.28;
-    rElX = 0.34;
-    rElY = 1.1;
-    rElZ = 0.08;
-    wDx = 0.44;
-    wDy = 0.58;
-    wDz = 0.68;
-    wEx = 0.25;
-    wEy = -0.76;
-    wEz = 0.58;
-    lElX = -0.32;
-    lElY = 1.08;
-    lElZ = 0.12;
-    lHaX = -0.2;
-    lHaY = 0.96;
-    lHaZ = 0.28;
-    rFtZ = 0.18;
-    lFtZ = -0.18;
+  // ---- What the hands hold, or how they are turned when empty
+  const fists = pair === 'fists';
+  if (fists) turnHand(p, CH.D, CH.E, out[BONE.EL_R], out[BONE.HA_R], sinY, cosY, 1, p[CH.OR]);
+  if (fists || (!hold && !pair)) turnHand(p, CH.LD, CH.LE, out[BONE.EL_L], out[BONE.HA_L], sinY, cosY, -1, p[CH.OL]);
+  const world = (v: THREE.Vector3, o: number) =>
+    v.set(-p[o] * cosY + p[o + 2] * sinY, p[o + 1], p[o] * sinY + p[o + 2] * cosY).normalize();
+  if (state.weaponDirOut) world(state.weaponDirOut, CH.D);
+  if (state.weaponEdgeOut) world(state.weaponEdgeOut, CH.E);
+  const grips = state.ragdollOut;
+  if (grips) {
+    grips.leftGrip = hold ? grip : null;
+    grips.gripSlide = p[CH.S];
+    grips.headLoose = clamp(p[CH.LOOSE], 0, 1);
+    world(grips.leftDir, hold ? CH.D : CH.LD);
+    world(grips.leftEdge, hold ? CH.E : CH.LE);
+    grips.openR = p[CH.OR];
+    // A hand with nothing in it is never clenched for long
+    grips.openL = hold || pair ? p[CH.OL] : Math.max(0.45, p[CH.OL]);
+    grips.kickL = p[CH.WL];
+    grips.kickR = p[CH.WR];
   }
 
-  // Normalize local weapon direction vector
-  const wdLen = Math.hypot(wDx, wDy, wDz) || 1;
-  wDx /= wdLen;
-  wDy /= wdLen;
-  wDz /= wdLen;
-
-  // Snap left hand onto the weapon hilt for authentic two-handed grip!
-  const allowTwoHandSnap =
-    twoHand &&
-    state.anim !== 'stagger' &&
-    state.anim !== 'exhausted' &&
-    state.anim !== 'victory' &&
-    state.anim !== 'dodge';
-
-  if (allowTwoHandSnap) {
-    const gripBack = state.isBrute ? 0.3 : 0.23;
-    lHaX = rHaX - wDx * gripBack;
-    lHaY = rHaY - wDy * gripBack;
-    lHaZ = rHaZ - wDz * gripBack;
-    // Place left elbow naturally outward/downward between left shoulder and grip hand
-    lElX = (lShX + lHaX) * 0.5 - 0.14;
-    lElY = (lShY + lHaY) * 0.5 - 0.14;
-    lElZ = (lShZ + lHaZ) * 0.5 + 0.06;
-  }
-
-  // Output world-space weapon axis & cutting edge direction
-  if (state.weaponDirOut) {
-    state.weaponDirOut.set(-wDx * cosY + wDz * sinY, wDy, wDx * sinY + wDz * cosY).normalize();
-  }
-  if (state.weaponEdgeOut) {
-    const ex = wEx, ey = wEy, ez = wEz;
-    const weLen = Math.hypot(ex, ey, ez) || 1;
-    const nx = ex / weLen;
-    const ny = ey / weLen;
-    const nz = ez / weLen;
-    state.weaponEdgeOut.set(-nx * cosY + nz * sinY, ny, nx * sinY + nz * cosY).normalize();
-  }
-
-  const chestY = hipY + 0.45;
-  const chestZ = leanZ * 0.7;
-  const neckY = chestY + 0.16;
-  const neckZ = leanZ * 0.95;
-  const headY = neckY + 0.21;
-  const headZ = leanZ * 1.1;
-
-  setLocal(BONE.PELVIS, 0, hipY, 0);
-  setLocal(BONE.CHEST, twistX, chestY, chestZ);
-  setLocal(BONE.NECK, twistX * 1.1, neckY, neckZ);
-  setLocal(BONE.HEAD, twistX * 1.1, headY, headZ);
-
-  setLocal(BONE.SH_L, lShX + twistX, lShY - (0.9 - hipY) * 0.9, lShZ + chestZ * 0.7);
-  setLocal(BONE.EL_L, lElX + twistX, lElY - (0.9 - hipY) * 0.85, lElZ + chestZ * 0.6);
-  setLocal(BONE.HA_L, lHaX + twistX, lHaY - (0.9 - hipY) * 0.8, lHaZ + chestZ * 0.6);
-
-  setLocal(BONE.SH_R, rShX + twistX, rShY - (0.9 - hipY) * 0.9, rShZ + chestZ * 0.7);
-  setLocal(BONE.EL_R, rElX + twistX, rElY - (0.9 - hipY) * 0.85, rElZ + chestZ * 0.6);
-  setLocal(BONE.HA_R, rHaX + twistX, rHaY - (0.9 - hipY) * 0.8, rHaZ + chestZ * 0.6);
-
-  setLocal(BONE.KN_L, lKnX, lKnY, lKnZ);
-  setLocal(BONE.FT_L, lFtX, lFtY, lFtZ);
-  setLocal(BONE.KN_R, rKnX, rKnY, rKnZ);
-  setLocal(BONE.FT_R, rFtX, rFtY, rFtZ);
+  // ---- Legs
+  const leg = (kn: number, ft: number, o: number, sideSign: number) => {
+    _foot[0] = p[o];
+    _foot[1] = p[o + 1];
+    _foot[2] = p[o + 2];
+    const kick = p[o === CH.FL ? CH.WL : CH.WR];
+    // A body thrown into the air by the move itself takes its feet along
+    _foot[1] += Math.max(0, _hip[1] - 0.98) * 1.25 * (1 - kick);
+    // The heel comes up as the foot trails behind
+    const behind = _hip[2] - _foot[2];
+    if (p[o + 1] < 0.02 && behind > 0.26) _foot[1] += Math.min(0.1, (behind - 0.26) * 0.4);
+    _foot[1] += FOOT_Y;
+    const height = _hip[1] - _foot[1];
+    if (Math.abs(height) > LEG_REACH - 0.02) _foot[1] = _hip[1] - Math.sign(height) * (LEG_REACH - 0.02);
+    const max = Math.sqrt(Math.max(0.01, LEG_REACH * LEG_REACH - height * height));
+    const dx = _foot[0] - _hip[0];
+    const dz = _foot[2] - _hip[2];
+    const dist = Math.hypot(dx, dz);
+    if (dist > max) {
+      _foot[0] = _hip[0] + (dx * max) / dist;
+      _foot[2] = _hip[2] + (dz * max) / dist;
+    }
+    bend(_hip, _foot, LEG, LEG, sideSign * 0.28, 0.1 + lie * 1.2 * (lean < 0 ? 1 : 0), 1, _joint);
+    putV(kn, _joint);
+    putV(ft, _foot);
+  };
+  leg(BONE.KN_L, BONE.FT_L, CH.FL, -1);
+  leg(BONE.KN_R, BONE.FT_R, CH.FR, 1);
 }

@@ -5,6 +5,7 @@ import {
   AttackKind,
   CameraStyle,
   ComboRank,
+  DummyBehaviour,
   FIGHTER_PROFILES,
   FighterClass,
   FighterHudState,
@@ -17,12 +18,17 @@ import {
   STAGE_CONFIGS,
   StageId,
 } from '../types';
+import { BLOCK_HIT_TIME, react, reactToStrike, reactionProgress, tryGetUp } from '../combat/reaction';
 import { ArenaTextures, createArenaTextures } from '../rendering/textures';
 import { ArenaBuild, buildArena } from '../maps/arena';
+import { CinematicPipeline } from '../rendering/cinematicPipeline';
+import { StageEnvironment } from '../rendering/stageEnvironment';
 import { BONE } from '../physics/ragdoll';
+import { strikingNode } from '../physics/weaponContact';
 import {
   checkSimultaneousClash,
   checkWeaponHitArc,
+  isHeightReachable,
   resolveArenaObstacles,
   separateFighters,
 } from '../physics/collision';
@@ -30,22 +36,70 @@ import { writeMartialPose } from '../animation/poses';
 import { CombatAudio } from '../audio/combatAudio';
 import { CombatEffects } from '../rendering/effects';
 import { UltimateVfxSystem } from '../rendering/ultimateVfx';
+import { onWater, Wading } from '../rendering/waterSurface';
+import { ElementVfx } from '../rendering/elementVfx';
+import { showBlink } from '../rendering/blinkShow';
+import { BLINKS, blinkTravel } from '../animation/blinks';
+import { CinematicDirector, FINISHER_CAPTIONS, SlowMotionSmoother } from '../rendering/finisher';
 import { FighterInput, LocalInputRouter } from '../input';
 import { Fighter, createFighter, resetFighterForRound } from '../entities/player';
 import { computeEnemyAiInput } from '../entities/enemy';
 import { StaminaCallbacks, spendStamina, tickStaminaAndPosture } from '../combat/stamina';
-import { canFeintCancel, executeFeint, initiateAttack, updateWhiffState } from '../combat/attack';
 import {
+  CHARGE, canFeintCancel, comboHitstun, contactTime, executeFeint, heavyFor, initiateAttack, releaseCharge, startCharge, updateWhiffState,
+} from '../combat/attack';
+import {
+  PERFECT_PARRY_TIME,
+  applyDeflection,
   applySuccessfulParry,
+  isParryCommitted,
   resolveGuardBlock,
   tickParryState,
   tryTriggerParry,
 } from '../combat/block';
-import { applyBladeClash, calculateHitDamage } from '../combat/damage';
+import {
+  SPRINT,
+  tickSprint,
+  BLINK,
+  JUMP,
+  groundFighter,
+  isFacing,
+  FLASH,
+  canFlash,
+  startBlink,
+  startFlash,
+  tickFlashCharges,
+  startJump,
+  canJump,
+  tickAirborne,
+  tickBlinkCharges,
+  wantsBlink,
+} from '../combat/movement';
+import { ULTIMATE_MOTIONS, checkUltimateHit, followRise, isHidden, markUltimate, runSpeed } from '../combat/ultimates';
+import { DAMAGE_SCALE, applyBladeClash, calculateHitDamage } from '../combat/damage';
+import { addFocus } from '../combat/focus';
+import { THROW, clearGrapple, startThrow, tickThrow } from '../combat/grapple';
+import { getTrait } from '../combat/traits';
 import { getWeaponSpec } from '../weapons/definitions';
 import { GameLoop } from './gameLoop';
+import { DUMMY_BEHAVIOURS, TrainingSession } from './training';
+
+/** A clean hit ends a jump: from here the ragdoll falls on its own. */
+function groundFighterBody(f: Fighter): void {
+  f.vy = Math.min(f.vy, 0);
+  f.airAttackUsed = true;
+}
 
 const _proj = new THREE.Vector3();
+const _move = new THREE.Vector2();
+/** Metres between weapon and body that still look like a touch. */
+const CONTACT_GAP = 0.1;
+/** Character select: camera distance, half the gap between the fighters, and how far they turn to each other. */
+const MENU = { distance: 6.2, apart: 1.45, turn: 0.45 } as const;
+/** Seconds a fighter keeps burning. */
+const BURN_TIME = 3;
+/** Burning ground left by the fire god. */
+const SCORCH = { life: 2.6, radius: 1.25, max: 4 } as const;
 const _camDesired = new THREE.Vector3();
 const _camLook = new THREE.Vector3();
 
@@ -79,6 +133,18 @@ interface InternalCallout {
   scale: number;
 }
 
+/** Longer lens than a typical game camera: fighters fill more of the frame and look less distorted. */
+const BASE_FOV = 42;
+// Radians per second; faster turns make people motion sick
+const DUEL_TURN_MAX = 0.55;
+const CHASE_TURN_MAX = 1.1;
+const HITSTOP_RATE = 1.7;
+const SHAKE_SCALE = 0.05;
+const FOV_PUNCH_SCALE = 0.22;
+
+/** Seconds before contact at which the sound of a swing is started. */
+const SWING_LEAD = 0.16;
+
 export class StrikeboundEngine {
   private container: HTMLElement;
   private onHud: (snap: HudSnapshot) => void;
@@ -90,11 +156,19 @@ export class StrikeboundEngine {
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
+  private environment: StageEnvironment;
+  private pipeline: CinematicPipeline | null = null; // Null on software WebGL, which renders directly
   private textures: ArenaTextures;
   private arena: ArenaBuild;
   private effects: CombatEffects;
   private ultimateVfx: UltimateVfxSystem;
+  private elements: ElementVfx;
+  private director: CinematicDirector;
+  private readonly smoother = new SlowMotionSmoother();
   private audio = new CombatAudio();
+  /** Whether the current swing of each fighter has been heard. */
+  private readonly wading = new Wading();
+  private readonly swingHeard: [boolean, boolean] = [true, true];
   private input = new LocalInputRouter();
   private loop: GameLoop;
 
@@ -114,6 +188,10 @@ export class StrikeboundEngine {
   private p1Binding: InputBinding = 'kbm';
   private p2Binding: InputBinding = 'arrows';
   private roundsToWin = 2;
+  private training = new TrainingSession();
+  /** Pads connected when the bindings were last handed out. */
+  private assignedPads = 0;
+  private lastDevice: 'kbm' | 'pad0' | 'pad1' = 'kbm';
 
   // Round State
   private roundNumber = 1;
@@ -122,8 +200,9 @@ export class StrikeboundEngine {
   private timeScale = 1.0;
   private hitstopTimer = 0;
   private shakeMag = 0;
+  private readonly scorches: { owner: number; x: number; z: number; life: number; damage: number; spark: number }[] = [];
   private fovPunch = 0;
-  private currentFov = 50;
+  private currentFov = BASE_FOV;
   private bannerText = '';
   private bannerSub = '';
   private bannerTimer = 0;
@@ -132,6 +211,9 @@ export class StrikeboundEngine {
 
   // Camera state
   private duelCamSide = 0;
+  private duelCamTurn = 0;
+  private duelCamDist = 8;
+  private readonly camFocus = new THREE.Vector3(0, 1.3, 0);
   private chaseYaw = Math.PI * 0.5;
   private chasePitch = 0.24;
 
@@ -170,7 +252,7 @@ export class StrikeboundEngine {
     })();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: false, // The cinematic pipeline multisamples its own HDR target
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -201,7 +283,8 @@ export class StrikeboundEngine {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(50, w / Math.max(1, h), 0.15, 340);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, w / Math.max(1, h), 0.15, 340);
+    this.camera.position.set(0, 1.75, MENU.distance); // Start on the menu view instead of flying out of the arena centre
 
     this.hemiLight = new THREE.HemisphereLight(stCfg.hemiSky, stCfg.hemiGround, stCfg.hemiIntensity);
     this.scene.add(this.hemiLight);
@@ -209,7 +292,7 @@ export class StrikeboundEngine {
     this.sunLight = new THREE.DirectionalLight(stCfg.sunColor, stCfg.sunIntensity);
     this.sunLight.position.set(...stCfg.sunPos);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 62;
     this.sunLight.shadow.camera.left = -15.5;
@@ -225,6 +308,14 @@ export class StrikeboundEngine {
     this.rimLight.position.set(-18, 12, 20);
     this.scene.add(this.rimLight);
 
+    this.environment = new StageEnvironment(this.renderer, this.scene, {
+      sun: this.sunLight,
+      hemi: this.hemiLight,
+      rim: this.rimLight,
+    });
+    void this.environment.setStage(this.stage);
+    if (!this.isSoftwareGl) this.pipeline = new CinematicPipeline(this.renderer, w, h);
+
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createArenaTextures(maxAniso);
     this.arena = buildArena(this.textures, this.stage);
@@ -232,31 +323,36 @@ export class StrikeboundEngine {
 
     this.effects = new CombatEffects();
     this.scene.add(this.effects.group);
-    this.ultimateVfx = new UltimateVfxSystem();
+    this.ultimateVfx = new UltimateVfxSystem(this.effects);
     this.scene.add(this.ultimateVfx.group);
+    this.elements = new ElementVfx();
+    this.scene.add(this.elements.group);
+    this.director = new CinematicDirector(this.effects, this.ultimateVfx, this.audio, this.arena.pillars);
 
     this.fighters = [
       this.spawnFighter(0, this.p1Class, this.p1Binding),
       this.spawnFighter(1, this.p2Class, this.p2Binding),
     ];
     this.positionFightersForRound();
+    this.environment.onReady = () => this.warmEffects();
 
     this.input.attach(this.renderer.domElement);
+    this.input.onPadCountChange = () => this.refreshPadAssignment();
     this.autoAssignBindings();
 
     if (!this.isSoftwareGl) {
       this.effects.setCompileWarmup(true);
       this.ultimateVfx.setCompileWarmup(true);
+      this.elements.setCompileWarmup(true);
       for (const f of this.fighters) {
-        f.rig.trailMesh.visible = true;
         f.rig.telegraphRing.visible = true;
         f.rig.shieldMesh.visible = true;
       }
-      this.renderer.compile(this.scene, this.camera);
+      this.pipeline?.compile(this.scene, this.camera);
       this.effects.setCompileWarmup(false);
       this.ultimateVfx.setCompileWarmup(false);
+      this.elements.setCompileWarmup(false);
       for (const f of this.fighters) {
-        f.rig.trailMesh.visible = false;
         f.rig.telegraphRing.visible = false;
         if (f.fighterClass !== 'warden') f.rig.shieldMesh.visible = false;
       }
@@ -283,7 +379,7 @@ export class StrikeboundEngine {
   private spawnFighter(slot: 0 | 1, cls: FighterClass, binding: InputBinding): Fighter {
     const f = createFighter(slot, cls, binding, this.mode, this.textures);
     this.scene.add(f.rig.group);
-    this.scene.add(f.rig.trailMesh);
+    this.scene.add(f.rig.trailGroup);
     if (f.rig.scarfMesh) this.scene.add(f.rig.scarfMesh);
     return f;
   }
@@ -293,7 +389,7 @@ export class StrikeboundEngine {
     const { roundsWon, binding, x, z, yaw } = old;
 
     this.scene.remove(old.rig.group);
-    this.scene.remove(old.rig.trailMesh);
+    this.scene.remove(old.rig.trailGroup);
     if (old.rig.scarfMesh) this.scene.remove(old.rig.scarfMesh);
     old.rig.dispose();
 
@@ -306,16 +402,18 @@ export class StrikeboundEngine {
     this.fighters[slot] = fresh;
   }
 
-  private autoAssignBindings(): void {
+  /** With keepChoice, devices the players picked themselves stay as long as they are still connected. */
+  private autoAssignBindings(keepChoice = false): void {
     const pads = this.input.refreshGamepadCount();
-    if (this.mode === 'cpu') {
-      if (this.p1Binding !== 'kbm' && this.p1Binding !== 'pad0') {
+    this.assignedPads = pads;
+    const connected = (b: InputBinding) => b === 'kbm' || b === 'arrows' || (b === 'pad0' ? pads >= 1 : b === 'pad1' && pads >= 2);
+    if (this.mode !== 'local') {
+      if (this.p1Binding === 'arrows' || !connected(this.p1Binding)) {
         this.p1Binding = pads >= 1 ? 'pad0' : 'kbm';
       }
-      if (this.p1Binding === 'pad0' && pads < 1) {
-        this.p1Binding = 'kbm';
-      }
       this.p2Binding = 'cpu';
+    } else if (keepChoice && connected(this.p1Binding) && connected(this.p2Binding) && this.p1Binding !== this.p2Binding) {
+      // Nothing to repair
     } else if (pads >= 2) {
       this.p1Binding = 'pad0';
       this.p2Binding = 'pad1';
@@ -328,13 +426,29 @@ export class StrikeboundEngine {
     }
     this.fighters[0].binding = this.p1Binding;
     this.fighters[1].binding = this.p2Binding;
-    this.fighters[1].label = this.mode === 'cpu' ? 'CPU' : 'P2';
+    this.fighters[1].label = this.mode === 'cpu' ? 'CPU' : this.mode === 'training' ? 'DUMMY' : 'P2';
+  }
+
+  private refreshPadAssignment(): void {
+    if (this.phase !== 'home' || this.input.gamepadCount === this.assignedPads) return;
+    this.autoAssignBindings();
+    this.pushHud();
+  }
+
+  /** Someone used this device on the home screen: when only P1 is a person, P1 plays with it. */
+  public useDevice(device: 'kbm' | 'pad0' | 'pad1'): void {
+    this.lastDevice = device;
+    if (this.phase !== 'home' || this.mode === 'local' || this.p1Binding === device) return;
+    this.p1Binding = device;
+    this.fighters[0].binding = device;
+    this.pushHud();
   }
 
   // Public Configuration Methods for Home Page
   public setMode(mode: GameMode): void {
     this.mode = mode;
     if (mode === 'local') this.cameraStyle = 'duel';
+    else this.p1Binding = this.lastDevice;
     this.autoAssignBindings();
     this.pushHud();
   }
@@ -374,7 +488,7 @@ export class StrikeboundEngine {
     if (pads >= 1) options.push('pad0');
     if (pads >= 2) options.push('pad1');
 
-    if (this.mode === 'cpu' && slot === 1) return;
+    if (this.mode !== 'local' && slot === 1) return;
     const cur = slot === 0 ? this.p1Binding : this.p2Binding;
     const next = options[(options.indexOf(cur) + 1) % options.length];
     if (slot === 0) {
@@ -409,20 +523,23 @@ export class StrikeboundEngine {
     this.hemiLight.intensity = cfg.hemiIntensity;
     this.rimLight.color.setHex(cfg.rimColor);
     this.rimLight.intensity = cfg.rimIntensity;
+    void this.environment.setStage(stageId);
     this.pushHud();
   }
 
   private positionFightersForRound(): void {
+    this.stopCinematics();
     resetFighterForRound(this.fighters[0], -3.6, Math.PI * 0.5);
     resetFighterForRound(this.fighters[1], 3.6, -Math.PI * 0.5);
     this.duelCamSide = 0;
+    this.duelCamTurn = 0;
     this.chaseYaw = -Math.PI * 0.5;
     this.callouts = [];
   }
 
   public startMatch(): void {
     this.audio.unlock();
-    this.autoAssignBindings();
+    this.autoAssignBindings(true);
     this.roundNumber = 1;
     for (const f of this.fighters) {
       f.roundsWon = 0;
@@ -436,6 +553,7 @@ export class StrikeboundEngine {
   }
 
   private startRound(): void {
+    this.scorches.length = 0;
     this.positionFightersForRound();
     this.roundTimer = 120;
     this.timeScale = 1.0;
@@ -449,7 +567,13 @@ export class StrikeboundEngine {
       this.fighters[0].roundsWon === 1 && this.fighters[1].roundsWon === 1
         ? 'Final Round'
         : `Round ${this.roundNumber}`;
-    this.showBanner(title, 'Ready', 1.55);
+    if (this.mode === 'training') {
+      this.phaseTimer = 0.8;
+      this.training.reset(this.fighters[0], this.fighters[1]);
+      this.showBanner('Training', '', 0.8);
+    } else {
+      this.showBanner(title, 'Ready', 1.55);
+    }
     this.audio.playGong(true);
     this.pushHud();
   }
@@ -462,7 +586,42 @@ export class StrikeboundEngine {
     this.fighters[1].roundsWon = 0;
     this.positionFightersForRound();
     this.input.setMode(false, false, false);
+    this.refreshPadAssignment();
     this.pushHud();
+  }
+
+  public setDummy(behaviour: DummyBehaviour): void {
+    this.training.setBehaviour(behaviour);
+    this.pushHud();
+  }
+
+  public cycleDummy(): void {
+    const i = DUMMY_BEHAVIOURS.indexOf(this.training.behaviour);
+    this.setDummy(DUMMY_BEHAVIOURS[(i + 1) % DUMMY_BEHAVIOURS.length]);
+  }
+
+  public toggleFullUltimate(): void {
+    this.training.fullUltimate = !this.training.fullUltimate;
+    this.pushHud();
+  }
+
+  public resetTraining(): void {
+    if (this.mode !== 'training' || (this.phase !== 'fighting' && this.phase !== 'paused')) return;
+    this.positionFightersForRound();
+    this.training.reset(this.fighters[0], this.fighters[1]);
+    this.input.clearAll();
+    this.pushHud();
+  }
+
+  private updateTraining(playerInput: FighterInput, dt: number): void {
+    const [player, dummy] = this.fighters;
+    this.training.update(player, dummy, playerInput, dt);
+    const cue = this.training.cue;
+    if (!cue) return;
+    this.training.cue = null;
+    const y = 2.45 * dummy.scale;
+    this.addCallout(dummy.x, y, dummy.z, cue.label, `#${cue.color.toString(16)}`, 1.15);
+    this.effects.spawnRing(dummy.x, 0.12, dummy.z, cue.color, 0.4, 2.0, 0.5);
   }
 
   public togglePause(): void {
@@ -472,6 +631,7 @@ export class StrikeboundEngine {
       this.pushHud();
     } else if (this.phase === 'paused') {
       this.phase = 'fighting';
+      this.input.swallowHeld();
       this.input.setMode(true, this.mode === 'local', this.cameraStyle === 'chase');
       this.pushHud();
     }
@@ -525,26 +685,25 @@ export class StrikeboundEngine {
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+    if (this.pipeline) this.pipeline.setSize(w, h);
+    else this.renderer.setSize(w, h);
   }
 
   private startAttack(f: Fighter, opp: Fighter, kind: AttackKind): void {
     const res = initiateAttack(f, opp, kind, this.staminaCallbacks);
     if (!res.started) return;
+    f.weaponTrace.reset();
 
     if (res.isUltimate && f.attack) {
-      this.hitstopTimer = 0.082;
-      this.fovPunch = 11.5;
-      this.shakeMag = Math.max(this.shakeMag, 0.58);
+      markUltimate(f, opp);
+      this.director.startUltimate(f);
       this.audio.playUltimate();
+      this.audio.playUltimateCharge();
+      this.audio.playUltimateCry(f.id, f.fighterClass);
       const prof = FIGHTER_PROFILES[f.fighterClass];
-      if (prof.ultimateArchetype === 'iajutsu' || prof.ultimateArchetype === 'cleave') {
-        this.audio.playUltimateDraw();
-      }
+      if (ULTIMATE_MOTIONS[f.fighterClass].beats[0] === 'cut') this.audio.playUltimateDraw();
       this.input.rumble(f.binding, 0.85, 1.0, 420);
-      const col = f.attack.trailColor;
-      this.effects.spawnRing(f.x, 0.16, f.z, col, 0.6, 7.6, 0.62);
-      this.effects.spawnRing(f.x, 1.25, f.z, 0xffffff, 0.3, 4.6, 0.42, true);
+      this.effects.spawnRing(f.x, 0.06, f.z, f.attack.trailColor, 0.6, 6, 0.6, false, 0.3);
       this.addCallout(
         f.x,
         2.65 * f.scale,
@@ -554,16 +713,49 @@ export class StrikeboundEngine {
         1.3,
         prof.ultimateSubtitle
       );
-    } else if (f.attack) {
-      this.audio.playWhoosh(
-        f.attack.isHeavy,
-        kind === 'light2' ? 1.18 : kind === 'light3' ? 0.92 : 1.0
-      );
+    }
+    this.swingHeard[f.id] = !f.attack || f.attack.id === 'ultimate';
+  }
+
+  /** The swing is loudest as the weapon arrives, however long the wind-up was held. */
+  private soundSwing(f: Fighter): void {
+    const atk = f.attack!;
+    if (this.swingHeard[f.id] || f.charging || f.attackTime < contactTime(atk) - SWING_LEAD) return;
+    this.swingHeard[f.id] = true;
+    this.audio.playSwing(f.id, f.fighterClass, atk.isHeavy, Math.max(0, contactTime(atk) - f.attackTime), atk.id === 'light2' ? 1.08 : atk.id === 'light3' ? 0.94 : 1);
+  }
+
+  /** Time stands still for a heavy attack while its button is held. */
+  private tickAttackClock(f: Fighter, inp: FighterInput, dt: number): void {
+    const atk = f.attack!;
+    if (!f.charging) {
+      const before = f.attackTime / atk.windup;
+      f.attackTime += dt;
+      if (atk.id === 'heavy1' && inp.heavyHeld && before < CHARGE.holdAt && f.attackTime / atk.windup >= CHARGE.holdAt) startCharge(f);
+      this.soundSwing(f);
+      return;
+    }
+    const wasFull = f.charge >= CHARGE.full;
+    f.charge += dt;
+    f.stamina = Math.max(0, f.stamina - CHARGE.staminaDrain * dt);
+    f.staminaDelay = Math.max(f.staminaDelay, 0.4);
+    const tip = f.rig.weaponTipWorld;
+    if (Math.random() < dt * 14) this.effects.spawnGather(tip.x, tip.y, tip.z, 5, atk.trailColor, 0.9, 0.25);
+    if (!wasFull && f.charge >= CHARGE.full) {
+      this.effects.spawnRing(tip.x, tip.y, tip.z, 0xffe2a0, 0.1, 1.1, 0.25, true);
+      this.addCallout(f.x, 2.5 * f.scale, f.z, 'FULL CHARGE', '#ffd166', 1.0);
+      this.audio.playWhoosh(false, 1.6);
+      this.input.rumble(f.binding, 0.5, 0.7, 120);
+    }
+    if (!inp.heavyHeld || f.charge >= CHARGE.limit || f.stamina <= 0 || this.phase !== 'fighting') {
+      releaseCharge(f);
     }
   }
 
   private triggerBladeClash(a: Fighter, b: Fighter): void {
     const { nx, nz } = applyBladeClash(a, b);
+    react(a, 'recoil', a.recoverTimer, 0.8);
+    react(b, 'recoil', b.recoverTimer, 0.8);
     const mx = (a.x + b.x) * 0.5;
     const my = 1.25 * Math.max(a.scale, b.scale);
     const mz = (a.z + b.z) * 0.5;
@@ -582,131 +774,141 @@ export class StrikeboundEngine {
     this.addCallout(mx, my + 1.15, mz, 'CLASH!', '#ffd166', 1.28, 'Neutral Reset');
   }
 
+  private soundUltimate(f: Fighter, beat: 'cut' | 'slam' | 'strike', blow: number): void {
+    this.audio.playStrike(f.fighterClass, true);
+    if (beat === 'strike') {
+      this.audio.playHit(true, 3);
+      this.audio.playWhoosh(true, 1.1 + blow * 0.08);
+      return;
+    }
+    if (beat === 'slam') {
+      this.audio.playUltimateSlam();
+      this.shakeMag = Math.max(this.shakeMag, 0.5);
+    } else {
+      this.audio.playUltimateDraw();
+      if (blow > 0) this.audio.playParry();
+      else this.audio.playWhoosh(true, 1.28);
+    }
+  }
+
   private resolveAttackHit(att: Fighter, def: Fighter): void {
     const atk = att.attack;
     if (!atk || def.dead) return;
+    if (atk.id !== 'ultimate' && !att.didHitThisSwing && att.attackTime > atk.windup * 0.8) att.weaponTrace.follow(att, def);
 
     let currentHitIdx = 0;
     if (atk.multiHit) {
       if (att.multiHitIdx < atk.multiHit.length && att.attackTime >= atk.multiHit[att.multiHitIdx]) {
         currentHitIdx = att.multiHitIdx++;
-        const sinY = Math.sin(att.ultYaw);
-        const cosY = Math.cos(att.ultYaw);
-
         if (atk.id === 'ultimate') {
-          const attArch = FIGHTER_PROFILES[att.fighterClass].ultimateArchetype;
-          const col = atk.trailColor;
-          if (attArch === 'iajutsu') {
-            if (currentHitIdx === 0) {
-              this.audio.playWhoosh(true, 1.28);
-              this.audio.playUltimateDraw();
-              this.effects.spawnBurst(att.x + sinY * 2.8, 1.2, att.z + cosY * 2.8, 22, col, 12.5, -6, 0.42, 1.2);
-              this.effects.spawnRing(att.x, 0.35, att.z, col, 0.8, 6.8, 0.38);
-            } else {
-              this.audio.playUltimateDraw();
-              this.audio.playParry();
-              this.shakeMag = Math.max(this.shakeMag, 0.56);
-              this.effects.spawnBurst(att.x + sinY * 3.8, 1.15, att.z + cosY * 3.8, 30, 0xffffff, 14, -8, 0.48, 1.35);
-            }
-          } else if (attArch === 'cleave') {
-            this.audio.playUltimateSlam();
-            this.shakeMag = Math.max(this.shakeMag, 0.68);
-            const fx = att.x + sinY * (currentHitIdx === 0 ? 3.2 : 5.4);
-            const fz = att.z + cosY * (currentHitIdx === 0 ? 3.2 : 5.4);
-            this.effects.spawnDust(fx, fz, 12, 4.4);
-            this.effects.spawnBurst(fx, 0.4, fz, 26, col, 13.5, -15, 0.5, 1.3);
-            this.effects.spawnRing(fx, 0.16, fz, col, 0.5, 5.4, 0.44);
-          } else if (attArch === 'phalanx') {
-            const isGrand = currentHitIdx >= atk.multiHit.length - 1;
-            if (isGrand) {
-              this.audio.playUltimateSlam();
-              this.shakeMag = Math.max(this.shakeMag, 0.64);
-              this.effects.spawnDust(att.ultAimX, att.ultAimZ, 12, 4.0);
-              this.effects.spawnBurst(att.ultAimX, 0.5, att.ultAimZ, 30, col, 13, -12, 0.52, 1.35);
-              this.effects.spawnRing(att.ultAimX, 0.16, att.ultAimZ, col, 0.4, 5.6, 0.46);
-            } else {
-              this.audio.playHit(true, 3);
-              this.effects.spawnBurst(att.ultAimX, 0.4, att.ultAimZ, 14, col, 9.5, -14, 0.34, 1.05);
-            }
-          } else {
-            // Earthshaker archetype (Breaker, Executioner)
-            this.audio.playUltimateSlam();
-            this.shakeMag = Math.max(this.shakeMag, 0.78);
-            const bx = att.x + sinY * (currentHitIdx === 0 ? 2.6 : 4.8);
-            const bz = att.z + cosY * (currentHitIdx === 0 ? 2.6 : 4.8);
-            this.effects.spawnDust(bx, bz, 14, 4.8);
-            this.effects.spawnBurst(bx, 0.45, bz, 28, col, 14, -18, 0.54, 1.4);
-            this.effects.spawnRing(bx, 0.16, bz, col, 0.6, 6.2, 0.48);
-          }
+          this.soundUltimate(att, ULTIMATE_MOTIONS[att.fighterClass].beats[currentHitIdx], currentHitIdx);
         } else {
-          this.audio.playWhoosh(true, 1.08 + currentHitIdx * 0.14);
+          this.audio.playSwing(att.id, att.fighterClass, true, 0, 1 + currentHitIdx * 0.08);
         }
         att.didHitThisSwing = false;
       } else {
         return;
       }
-    } else if (att.didHitThisSwing || att.attackTime < atk.windup || att.attackTime > atk.activeEnd) {
+    } else if (att.didHitThisSwing || att.attackTime < contactTime(atk) || att.attackTime > atk.activeEnd) {
       return;
     }
 
-    // Hit check: Warden's Solar Phalanx checks the locked ground target ring (dodgeable!)
     let hit = false;
     let nx = Math.sin(att.yaw);
     let nz = Math.cos(att.yaw);
-    if (atk.id === 'ultimate' && FIGHTER_PROFILES[att.fighterClass].ultimateArchetype === 'phalanx') {
-      const dx = def.x - att.ultAimX;
-      const dz = def.z - att.ultAimZ;
-      const d = Math.hypot(dx, dz);
-      hit = d <= 2.75 + def.scale * 0.35;
-      if (d > 0.001) {
-        nx = dx / d;
-        nz = dz / d;
-      }
+    let reachUsed = 0;
+    const spot = atk.id === 'ultimate' ? checkUltimateHit(att, def, atk, currentHitIdx) : null;
+    if (spot) {
+      ({ hit, nx, nz } = spot);
     } else {
       const arc = checkWeaponHitArc(att, def, atk);
       hit = arc.hit;
+      reachUsed = arc.reach;
       nx = arc.nx;
       nz = arc.nz;
     }
     if (!hit) return;
+    const downed = def.ragdollTimer > 0;
+    if (downed && def.juggled && atk.id !== 'ultimate') return;
+    if (!isHeightReachable(att, def, atk)) {
+      // The swing passes under (or over) them; it stays live in case they come down into it
+      if (def.y > 0.35 && !att.airborne && !att.didHitThisSwing) {
+        att.didHitThisSwing = true;
+        def.leaptTimer = 1;
+        addFocus(def, 10);
+        this.addCallout(def.x, 2.3 * def.scale + def.y, def.z, 'LEAPT', '#38d6c4', 0.92);
+      }
+      return;
+    }
+
+    // The weapon itself has to get there; a guard or a parry meets it further out
+    const meetsEarly = def.guardFactor > 0.45 || def.parryWindow > 0;
+    if (atk.id !== 'ultimate' && def.iframes <= 0 && att.weaponTrace.gap > (meetsEarly ? 0.4 : CONTACT_GAP)) return;
 
     att.didHitThisSwing = true;
     att.whiffRecovering = false;
 
     const isFinalUlt = atk.id === 'ultimate' && att.multiHitIdx >= (atk.multiHit?.length ?? 1);
-    const mx = (att.x + def.x) * 0.5;
-    const my = 1.18 * def.scale;
-    const mz = (att.z + def.z) * 0.5;
+    const facing = isFacing(def, att.x, att.z);
+    // Sparks fly where the weapon meets them
+    const touch = att.weaponTrace.point;
+    const byHand = atk.id !== 'ultimate' && att.weaponTrace.gap < 1;
+    const mx = byHand ? touch.x : att.x + (def.x - att.x) * 0.68;
+    const my = byHand ? touch.y : 1.18 * def.scale + (att.y + def.y) * 0.5;
+    const mz = byHand ? touch.z : att.z + (def.z - att.z) * 0.68;
 
     // 1. Dodge I-Frames
     if (def.iframes > 0) {
-      def.focus = Math.min(def.maxFocus, def.focus + 10);
+      addFocus(def, 10);
       this.addCallout(def.x, 2.3 * def.scale, def.z, 'EVADED', '#38d6c4', 0.92);
       return;
     }
 
-    // 2. Perfect Parry (timing reward!)
-    if (def.parryWindow > 0 && atk.id !== 'ultimate') {
+    // 2a. Late parry: steel is turned aside, both fighters stay in the exchange
+    if (def.parryWindow > 0 && facing && atk.id !== 'ultimate' && def.parryAge > PERFECT_PARRY_TIME + (getTrait(def.fighterClass).parryBonus ?? 0)) {
+      applyDeflection(att, def, atk);
+      react(att, 'recoil', att.recoverTimer, atk.isHeavy ? 0.8 : 0.5);
+      att.vx = -nx * 4.2;
+      att.vz = -nz * 4.2;
+      def.vx += nx * (atk.isHeavy ? 3.4 : 1.8);
+      def.vz += nz * (atk.isHeavy ? 3.4 : 1.8);
+      att.ragdoll.applyImpulse(-nx * 5.5, 0.8, -nz * 5.5, strikingNode(att), 0.016);
+      this.hitstopTimer = 0.045;
+      this.shakeMag = Math.max(this.shakeMag, 0.26);
+      this.audio.playParry(def.fighterClass);
+      this.input.rumble(def.binding, 0.45, 0.7, 130);
+      this.effects.spawnBurst(mx, my, mz, 18, 0xffe2a8, 9.5, -14, 0.34, 1.05);
+      this.elements.block(def.id, mx, my, mz, nx, nz);
+      this.addCallout(def.x, 2.35 * def.scale, def.z, 'DEFLECT', '#f8e3b0', 1.0);
+      return;
+    }
+
+    // 2b. Perfect Parry (timing reward!)
+    if (def.parryWindow > 0 && facing && atk.id !== 'ultimate') {
       applySuccessfulParry(att, def, this.COMBO_WINDOW);
+      react(att, 'stagger', att.staggerTimer, 1);
       att.ragdoll.poseBlend = 0.55;
       att.ragdoll.applyImpulse(-nx * 10.5, 2.0, -nz * 10.5, BONE.CHEST, 0.018);
 
       this.hitstopTimer = 0.078;
       this.shakeMag = Math.max(this.shakeMag, 0.48);
       this.fovPunch = Math.max(this.fovPunch, 6.2);
-      this.audio.playParry();
+      this.audio.playParry(def.fighterClass);
       this.input.rumble(def.binding, 0.75, 1.0, 220);
       this.input.rumble(att.binding, 0.65, 0.9, 200);
       this.effects.spawnBurst(mx, my, mz, 28, 0xffd166, 12.2, -14, 0.45, 1.35);
+      this.elements.perfectParry(def.id, mx, my, mz, nx, nz);
       this.effects.spawnRing(mx, my, mz, 0xffd166, 0.25, 3.8, 0.4, true);
       this.effects.spawnRing(def.x, 0.14, def.z, def.id === 0 ? 0x2de1c2 : 0xf05d4f, 0.4, 3.6, 0.4);
-      this.addCallout(att.x, 2.55 * att.scale, att.z, 'PARRIED!', '#ffd166', 1.34, 'Riposte Open');
+      this.addCallout(att.x, 2.55 * att.scale, att.z, 'PERFECT PARRY!', '#ffd166', 1.34, 'Riposte Open');
       return;
     }
 
     // 3. Guard Block
-    if (def.guardFactor > 0.45 && atk.id !== 'ultimate') {
+    if (def.guardFactor > 0.45 && facing && atk.id !== 'ultimate') {
       const outcome = resolveGuardBlock(att, def, atk);
+      if (outcome.guardBroken) react(def, 'stagger', def.staggerTimer, 0.9);
+      else reactToStrike(def, att, atk, 'block_hit', BLOCK_HIT_TIME, atk.damage * 0.8);
       def.vx += nx * 4.8;
       def.vz += nz * 4.8;
       def.ragdoll.applyImpulse(nx * 5.2, 0.5, nz * 5.2, BONE.HA_L, 0.016);
@@ -714,12 +916,13 @@ export class StrikeboundEngine {
       this.shakeMag = Math.max(this.shakeMag, 0.22);
       this.input.rumble(def.binding, 0.35, 0.6, 110);
       this.effects.spawnBurst(mx, my, mz, 12, 0x93c5fd, 7.0, -14, 0.26, 0.92);
+      this.elements.block(def.id, mx, my, mz, nx, nz);
 
       if (outcome.guardBroken) {
         this.audio.playGuardBreak();
         this.addCallout(def.x, 2.4 * def.scale, def.z, 'GUARD BREAK', '#ef4444', 1.2);
       } else {
-        this.audio.playBlock();
+        this.audio.playBlock(def.fighterClass);
         this.addCallout(def.x, 2.2 * def.scale, def.z, 'GUARDED', '#93c5fd', 0.85);
       }
       return;
@@ -731,10 +934,39 @@ export class StrikeboundEngine {
     if (att.comboCount > att.maxCombo) att.maxCombo = att.comboCount;
 
     const baseHitDmg = atk.multiHitDamage ? atk.multiHitDamage[currentHitIdx] : undefined;
-    const calc = calculateHitDamage(att, def, atk, baseHitDmg);
+    const calc = calculateHitDamage(att, def, atk, baseHitDmg, reachUsed);
     const { damage: dmg, poiseDamage, tag } = calc;
+    const wasAirborne = def.airborne;
 
-    def.hp = Math.max(0, def.hp - dmg);
+    // A braced heavy swing goes on through light hits, and stone hardly notices them
+    const { armoredHeavies, steady } = getTrait(def.fighterClass);
+    if (
+      ((armoredHeavies && def.attack?.isHeavy) || (steady && !downed && !wasAirborne && def.posture > def.maxPosture * steady)) &&
+      !atk.isHeavy &&
+      atk.id !== 'ultimate' &&
+      def.hp > dmg &&
+      def.posture > poiseDamage
+    ) {
+      def.hp -= dmg;
+      def.posture -= poiseDamage;
+      def.hitFlash = 0.7;
+      att.totalDamageDealt += dmg;
+      addFocus(att, atk.focusGain);
+      this.hitstopTimer = Math.max(this.hitstopTimer, atk.hitstop);
+      this.audio.playBlock();
+      this.effects.spawnBurst(mx, my, mz, 12, 0xffd9a0, 8, -14, 0.3, 0.95);
+      this.addCallout(def.x, 2.25 * def.scale, def.z, `${dmg}`, '#f8e3b0', 0.96, 'ARMORED');
+      return;
+    }
+
+    groundFighterBody(def);
+    if (downed) def.juggled = true;
+    clearGrapple(def);
+    if (att.throwState === 'held') clearGrapple(att);
+    def.sprinting = false;
+    if (tag === 'LEAP STRIKE') att.leaptTimer = 0;
+
+    def.hp = Math.max(this.minHp, def.hp - dmg);
     def.posture = Math.max(0, def.posture - poiseDamage);
     def.hitFlash = 1.0;
     def.attack = null;
@@ -745,19 +977,27 @@ export class StrikeboundEngine {
 
     att.totalDamageDealt += dmg;
     if (atk.focusGain > 0) {
-      att.focus = Math.min(att.maxFocus, att.focus + atk.focusGain + (att.comboCount >= 4 ? 2 : 0));
+      addFocus(att, atk.focusGain + (att.comboCount >= 4 ? 2 : 0));
     }
-    def.focus = Math.min(def.maxFocus, def.focus + Math.round(dmg * 0.28));
+    addFocus(def, dmg * 0.4);
+    const { burn, lifesteal, staminaDrain, pushback, shock } = getTrait(att.fighterClass);
+    const shocked = !!shock && att.comboCount % 3 === 0 && atk.id !== 'ultimate';
+    if (lifesteal && !att.dead) att.hp = Math.min(att.maxHp, att.hp + Math.round(dmg * lifesteal));
+    if (staminaDrain) def.stamina = Math.max(0, def.stamina - staminaDrain);
+    if (burn && atk.isHeavy && atk.id !== 'ultimate' && !downed && def.hp > 0) this.ignite(def, burn);
 
-    const extraReadStop = tag === 'PUNISH' || tag === 'COUNTER' ? 0.02 : 0;
+    const isRead = tag !== 'NORMAL' && tag !== 'RIPOSTE' && tag !== 'BREAK';
+    const extraReadStop = isRead ? 0.02 : 0;
     this.hitstopTimer = Math.max(this.hitstopTimer, atk.hitstop + extraReadStop);
     this.shakeMag = Math.max(this.shakeMag, atk.shake);
     if (atk.isHeavy || tag === 'PUNISH') this.fovPunch = Math.max(this.fovPunch, 5.8);
     this.audio.playHit(atk.isHeavy || isFinalUlt, att.comboCount);
+    if (atk.id !== 'ultimate') this.audio.playStrike(att.fighterClass, atk.isHeavy);
     this.input.rumble(att.binding, 0.3, atk.isHeavy ? 0.85 : 0.45, atk.isHeavy ? 170 : 80);
     this.input.rumble(def.binding, 0.65, atk.isHeavy ? 1.0 : 0.65, atk.isHeavy ? 220 : 120);
 
-    const sparkCol = tag === 'PUNISH' || tag === 'COUNTER' ? 0xffd166 : att.id === 0 ? 0x2de1c2 : 0xf05d4f;
+    if (atk.id !== 'ultimate') this.elements.hit(att.id, mx, my, mz, nx, nz, atk.isHeavy);
+    const sparkCol = isRead ? 0xffd166 : att.id === 0 ? 0x2de1c2 : 0xf05d4f;
     this.effects.spawnBurst(
       mx,
       my,
@@ -773,33 +1013,22 @@ export class StrikeboundEngine {
       this.effects.spawnRing(def.x, 0.14, def.z, atk.trailColor, 0.35, 3.2, 0.35);
     }
 
-    const fScale = atk.id === 'ultimate' && !isFinalUlt ? 0.42 : 1.0;
-    const kb = atk.knockback * fScale;
+    const juggle = atk.id === 'ultimate' && !isFinalUlt;
+    const fScale = juggle ? 0.2 : 1.0;
+    const kb = atk.knockback * fScale * (atk.id === 'ultimate' ? 1 : (pushback ?? 1));
     const ly = atk.launchY * fScale;
-    const spin = (Math.random() - 0.5) * 15 * (atk.isHeavy ? 1.45 : 0.65);
 
     if (def.hp <= 0) {
-      def.dead = true;
-      def.ragdoll.poseBlend = 0.0;
-      def.ragdoll.applyImpulse(
-        nx * Math.max(kb, 17),
-        Math.max(ly, 7.6),
-        nz * Math.max(kb, 17),
-        BONE.CHEST,
-        0.024,
-        spin,
-        10
-      );
-      def.vx = nx * kb * 0.72;
-      def.vz = nz * kb * 0.72;
-      this.effects.spawnBurst(def.x, 1.2, def.z, 34, 0xffd166, 13, -16, 0.65, 1.45);
-      this.effects.spawnRing(def.x, 0.18, def.z, 0xffd166, 0.4, 5.8, 0.62);
-      this.endRound(att.id, 'K.O.!');
-    } else if (atk.ragdollTime > 0 || def.posture <= 0 || isFinalUlt) {
+      this.knockOut(att, def, nx, nz, kb, ly);
+    } else if (atk.ragdollTime > 0 || def.posture <= 0 || isFinalUlt || wasAirborne || downed) {
       const postureBroken = def.posture <= 0;
-      def.ragdollTimer = Math.max(atk.ragdollTime, postureBroken ? 1.35 : 0.85);
-      def.ragdoll.poseBlend = 0.02;
-      def.ragdoll.applyImpulse(nx * kb, Math.max(ly, 4.2), nz * kb, BONE.CHEST, 0.02, spin, 7);
+      def.ragdollTimer = Math.max(atk.ragdollTime, postureBroken ? 1.4 : 1.15);
+      react(def, 'down');
+      def.ragdoll.poseBlend = 0;
+      // The first blows of an ultimate hold them up for the last
+      const away = juggle ? 0.7 : THREE.MathUtils.clamp(kb * 0.42, 1.8, 4.6);
+      def.ragdoll.launch(nx * away, juggle ? (ULTIMATE_MOTIONS[att.fighterClass].lift ?? 2.4) : THREE.MathUtils.clamp(ly * 0.6, 2.2, 4.2), nz * away);
+      def.ragdoll.topple(nx, nz, 3.4 + Math.random() * 0.8);
       def.vx = nx * kb * 0.55;
       def.vz = nz * kb * 0.55;
       def.posture = def.maxPosture;
@@ -825,40 +1054,159 @@ export class StrikeboundEngine {
       def.ragdoll.applyImpulse(nx * kb * 0.72, ly * 0.35, nz * kb * 0.72, BONE.HEAD, 0.016);
       def.vx = nx * kb * 0.38;
       def.vz = nz * kb * 0.38;
-      def.recoverTimer = 0.3;
+      def.recoverTimer = comboHitstun(att, atk) + (shocked ? shock : 0);
+      if (shocked) {
+        this.effects.spawnBurst(def.x, 1.3 * def.scale, def.z, 16, 0xfff48a, 7, 0, 0.3, 1);
+        this.elements.shock(att.id, def.recoverTimer);
+      }
+      reactToStrike(def, att, atk, 'hit', def.recoverTimer, dmg);
       this.addCallout(
         def.x,
         2.2 * def.scale,
         def.z,
         `${dmg}`,
-        tag === 'PUNISH' || tag === 'COUNTER' ? '#ffd166' : '#f8fafc',
+        isRead ? '#ffd166' : '#f8fafc',
         tag !== 'NORMAL' ? 1.12 : 0.96,
-        tag !== 'NORMAL' ? tag : undefined
+        tag !== 'NORMAL' ? tag : shocked ? 'SHOCKED' : undefined
       );
     }
+  }
+
+  private ignite(f: Fighter, damage: number): void {
+    f.burnTimer = BURN_TIME;
+    f.burnRate = (damage * DAMAGE_SCALE) / BURN_TIME;
+    this.addCallout(f.x, 2.7 * f.scale, f.z, 'ABLAZE', '#ff9a4a', 0.95);
+    this.effects.spawnEmbers(f.x, 1.1 * f.scale, f.z, 18, 0xff7a2a, 0.5, 1);
+  }
+
+  /** A heavy swing of the fire god sets the spot where it lands alight. */
+  private scorch(f: Fighter): void {
+    const fire = getTrait(f.fighterClass).groundFire;
+    const atk = f.attack;
+    if (!fire || !atk?.isHeavy || atk.id === 'ultimate' || f.airborne) return;
+    const t = contactTime(atk);
+    if (f.attackTime < t || f.scorched === atk) return;
+    f.scorched = atk;
+    const reach = Math.min(1.7, atk.range * 0.6);
+    const patch = { owner: f.id, x: f.x + Math.sin(f.yaw) * reach, z: f.z + Math.cos(f.yaw) * reach, life: SCORCH.life, damage: fire, spark: 0 };
+    if (this.scorches.length >= SCORCH.max) this.scorches.shift();
+    this.scorches.push(patch);
+    this.effects.spawnEmbers(patch.x, 0.1, patch.z, 20, 0xff7a2a, 1, 1);
+  }
+
+  /** Standing in the flames hurts; jumping over them does not. */
+  private tickScorches(dt: number): void {
+    for (let i = this.scorches.length - 1; i >= 0; i--) {
+      const s = this.scorches[i];
+      s.life -= dt;
+      if (s.life <= 0) {
+        this.scorches.splice(i, 1);
+        continue;
+      }
+      s.spark -= dt;
+      if (s.spark <= 0) {
+        s.spark = 0.07;
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * SCORCH.radius;
+        this.effects.spawnEmbers(s.x + Math.cos(a) * r, 0.05, s.z + Math.sin(a) * r, 3, 0xff7a2a, 0.35, 0.8);
+      }
+      const rival = this.fighters[1 - s.owner];
+      if (this.phase !== 'fighting' || rival.dead || rival.iframes > 0 || rival.y > 0.3) continue;
+      if (Math.hypot(rival.x - s.x, rival.z - s.z) > SCORCH.radius + 0.2) continue;
+      rival.burnDebt += ((s.damage * DAMAGE_SCALE) / SCORCH.life) * dt;
+      if (rival.burnDebt < 1) continue;
+      rival.burnDebt -= 1;
+      rival.hp = Math.max(1, rival.hp - 1);
+      rival.hitFlash = Math.max(rival.hitFlash, 0.25);
+    }
+  }
+
+  /** Fire hurts in whole points and never takes the last one. */
+  private tickBurn(f: Fighter, dt: number): void {
+    if (f.burnTimer <= 0 || f.dead || this.phase !== 'fighting') return;
+    f.burnTimer -= dt;
+    f.burnDebt += f.burnRate * dt;
+    if (f.burnDebt < 1) return;
+    f.burnDebt -= 1;
+    f.hp = Math.max(1, f.hp - 1);
+    const chest = f.ragdoll.pos[BONE.CHEST];
+    this.effects.spawnEmbers(chest.x, chest.y - 0.2, chest.z, 9, 0xff7a2a, 0.35, 0.8);
+  }
+
+  /** Nobody dies in training. */
+  private get minHp(): number {
+    return this.mode === 'training' ? 1 : 0;
+  }
+
+  private knockOut(att: Fighter, def: Fighter, nx: number, nz: number, kb: number, ly: number): void {
+    def.dead = true;
+    def.ragdoll.poseBlend = 0.0;
+    const away = THREE.MathUtils.clamp(kb * 0.5, 4.2, 6.5);
+    def.ragdoll.launch(nx * away, THREE.MathUtils.clamp(ly * 0.7, 3.2, 4.8), nz * away);
+    def.ragdoll.topple(nx, nz, 3.8);
+    def.vx = nx * kb * 0.72;
+    def.vz = nz * kb * 0.72;
+    this.effects.spawnBurst(def.x, 1.2, def.z, 34, 0xffd166, 13, -16, 0.65, 1.45);
+    this.effects.spawnRing(def.x, 0.18, def.z, 0xffd166, 0.4, 5.8, 0.62);
+    this.endRound(att.id, 'K.O.!');
   }
 
   private endRound(winner: 0 | 1 | 'draw', reason: string): void {
     if (this.phase !== 'fighting') return;
     this.phase = 'round_end';
-    this.phaseTimer = 3.1;
-    this.timeScale = 0.28;
-    this.hitstopTimer = 0.095;
-    this.shakeMag = Math.max(this.shakeMag, 0.72);
-    this.fovPunch = 9.5;
+    this.phaseTimer = 2.8;
     this.audio.playGong(true);
 
     if (winner === 0 || winner === 1) {
-      this.fighters[winner].roundsWon++;
-      this.fighters[winner].victory = true;
-      const wLabel = this.fighters[winner].label;
-      this.showBanner(reason, `${wLabel} Wins Round ${this.roundNumber}`, 2.9);
+      const w = this.fighters[winner];
+      const loser = this.fighters[winner === 0 ? 1 : 0];
+      w.roundsWon++;
       this.matchWinner = winner;
+      this.showBanner(reason, `${w.label} Wins Round ${this.roundNumber}`, 2.6);
+      if (loser.dead) {
+        this.hitstopTimer = 0.095;
+        this.shakeMag = Math.max(this.shakeMag, 0.3);
+        if (w.roundsWon >= this.roundsToWin) {
+          loser.hitFlash = 0.2; // A full flash would glow for the whole slow motion
+          this.phaseTimer = this.director.startFinisher(w, loser, this.camera);
+          this.bannerTimer = 0;
+        } else {
+          this.timeScale = 0.4;
+        }
+      }
     } else {
-      this.showBanner('Time Over', 'Draw Round', 2.9);
+      this.showBanner('Time Over', 'Draw Round', 2.6);
       this.matchWinner = 'draw';
     }
     this.pushHud();
+  }
+
+  /** Stick direction on the ground plane (x, z), relative to the camera. */
+  private worldMove(inp: FighterInput): THREE.Vector2 {
+    let fwdX = (this.fighters[0].x + this.fighters[1].x) * 0.5 - this.camera.position.x;
+    let fwdZ = (this.fighters[0].z + this.fighters[1].z) * 0.5 - this.camera.position.z;
+    if (this.cameraStyle === 'chase' && this.mode !== 'local') {
+      fwdX = -Math.sin(this.chaseYaw);
+      fwdZ = -Math.cos(this.chaseYaw);
+    }
+    const len = Math.hypot(fwdX, fwdZ) || 1;
+    fwdX /= len;
+    fwdZ /= len;
+    return _move.set(fwdX * inp.moveY - fwdZ * inp.moveX, fwdZ * inp.moveY + fwdX * inp.moveX);
+  }
+
+  private flashAway(f: Fighter, opp: Fighter, inp: FighterInput): void {
+    const dir = this.worldMove(inp);
+    if (dir.length() <= 0.15) dir.set(f.x - opp.x, f.z - opp.z);
+    const colour = f.id === 0 ? 0x8fe8dc : 0xf2a79c;
+    this.effects.spawnAfterimage(f.ragdoll.pos, 0, 0, colour);
+    startFlash(f, dir.x, dir.y);
+    this.elements.gust(f.id, f.x, f.y + 1.05 * f.scale, f.z, f.blinkDirX, f.blinkDirZ);
+    this.effects.spawnAfterimage(f.ragdoll.pos, f.blinkDirX, f.blinkDirZ, colour);
+    this.effects.spawnDust(f.x, f.z, 9, 2.8);
+    this.audio.playBlink(f.fighterClass);
+    this.input.rumble(f.binding, 0.25, 0.45, 90);
+    this.addCallout(f.x, 2.3 * f.scale, f.z, 'FLASH', '#a5e8ff', 1.0);
   }
 
   private updateFighter(f: Fighter, opp: Fighter, inp: FighterInput, dt: number): void {
@@ -867,7 +1215,16 @@ export class StrikeboundEngine {
 
     f.hitFlash = Math.max(0, f.hitFlash - dt * 4.0);
     f.iframes = Math.max(0, f.iframes - dt);
+    f.reaction.time += dt;
     f.postDodgeWindow = Math.max(0, f.postDodgeWindow - dt);
+    f.leaptTimer = Math.max(0, f.leaptTimer - dt);
+    tickBlinkCharges(f, dt);
+    tickFlashCharges(f, dt);
+    this.tickBurn(f, dt);
+    if (f.id === 0) this.tickScorches(dt);
+    if (f.attack) this.scorch(f);
+    else f.scorched = null;
+    const blinkInput = wantsBlink(f, inp.guardHeld, Math.hypot(inp.moveX, inp.moveY));
     f.comboChainTimer = Math.max(0, f.comboChainTimer - dt);
     if (f.comboChainTimer <= 0 && !f.attack) f.comboStep = 0;
 
@@ -883,6 +1240,7 @@ export class StrikeboundEngine {
     tickStaminaAndPosture(f, inp.guardHeld, dt);
 
     if (f.dead) {
+      groundFighter(f);
       f.ragdoll.poseBlend = 0;
       f.rig.setHitFlash(f.hitFlash, 0xffffff);
       f.rig.setTrail(false, 0xffffff);
@@ -893,12 +1251,14 @@ export class StrikeboundEngine {
       f.ragdoll.poseBlend = 0.94;
       f.vx = THREE.MathUtils.damp(f.vx, 0, 10, dt);
       f.vz = THREE.MathUtils.damp(f.vz, 0, 10, dt);
-      writeMartialPose(f.ragdoll.target, f.x, 0, f.z, f.yaw, f.scale, {
+      writeMartialPose(f.ragdoll.target, f.x, f.y, f.z, f.yaw, f.scale, {
         anim: 'victory',
         t: 0,
         speedRatio: 0,
-        time: this.simTime,
+        time: this.simTime + f.id * 0.45,
         twoHanded: weapon.twoHanded,
+        fighterClass: f.fighterClass,
+        ragdollOut: f.ragdoll,
         weaponDirOut: f.ragdoll.weaponDir,
         weaponEdgeOut: f.ragdoll.weaponEdge,
       });
@@ -907,35 +1267,54 @@ export class StrikeboundEngine {
       return;
     }
 
+    if (inp.dodgePressed && this.phase === 'fighting' && canFlash(f, opp)) {
+      this.input.consume(f.binding, 'dodge');
+      this.flashAway(f, opp, inp);
+    }
+
+    if (tickAirborne(f, dt)) this.landFighter(f);
+
     if (f.ragdollTimer > 0) {
+      groundFighter(f);
       f.ragdollTimer -= dt;
-      const pelv = f.ragdoll.pos[BONE.PELVIS];
-      f.x = THREE.MathUtils.lerp(f.x, pelv.x, 0.28);
-      f.z = THREE.MathUtils.lerp(f.z, pelv.z, 0.28);
-      f.ragdoll.poseBlend = f.ragdollTimer < 0.35 ? 0.56 : 0.03;
+      if (f.ragdollTimer <= 0) {
+        // Getting up is safe, otherwise one knockdown leads straight into the next
+        f.juggled = false;
+        f.iframes = Math.max(f.iframes, 0.45);
+      }
+      if (tryGetUp(f)) {
+        const t = reactionProgress(f.reaction);
+        f.ragdoll.poseBlend = 0.35 + 0.55 * Math.min(1, t * 1.6);
+        if (t > 0.5) {
+          f.yaw += shortestAngle(f.yaw, Math.atan2(opp.x - f.x, opp.z - f.z)) * Math.min(1, dt * 7.8);
+        }
+        this.poseReaction(f, 'getup', t);
+      } else {
+        const pelv = f.ragdoll.pos[BONE.PELVIS];
+        f.x = THREE.MathUtils.lerp(f.x, pelv.x, 0.28);
+        f.z = THREE.MathUtils.lerp(f.z, pelv.z, 0.28);
+        f.ragdoll.poseBlend = 0; // The last standing pose would pull the body back upright
+      }
       resolveArenaObstacles(f, this.arena.pillars);
       f.rig.setHitFlash(f.hitFlash, 0xffffff);
       f.rig.setTrail(false, 0xffffff);
       return;
     }
 
+    if (f.throwState) {
+      this.updateGrapple(f, opp, inp, dt);
+      return;
+    }
+
     if (f.staggerTimer > 0) {
       f.staggerTimer -= dt;
-      f.ragdoll.poseBlend = 0.58;
+      f.ragdoll.poseBlend = 0.72;
       f.vx *= Math.pow(0.05, dt);
       f.vz *= Math.pow(0.05, dt);
       f.x += f.vx * dt;
       f.z += f.vz * dt;
       resolveArenaObstacles(f, this.arena.pillars);
-      writeMartialPose(f.ragdoll.target, f.x, 0, f.z, f.yaw, f.scale, {
-        anim: 'stagger',
-        t: 0.5,
-        speedRatio: 0,
-        time: this.simTime,
-        twoHanded: weapon.twoHanded,
-        weaponDirOut: f.ragdoll.weaponDir,
-        weaponEdgeOut: f.ragdoll.weaponEdge,
-      });
+      this.poseReaction(f, 'stagger', reactionProgress(f.reaction));
       f.rig.setHitFlash(f.hitFlash, 0xffd166);
       f.rig.setTrail(false, 0xffd166);
       return;
@@ -943,21 +1322,14 @@ export class StrikeboundEngine {
 
     if (f.recoverTimer > 0) {
       f.recoverTimer -= dt;
-      f.ragdoll.poseBlend = 0.45;
+      const t = reactionProgress(f.reaction);
+      f.ragdoll.poseBlend = 0.45 + 0.4 * t; // Loose at the moment of impact, back in control by the end
       f.vx *= Math.pow(0.05, dt);
       f.vz *= Math.pow(0.05, dt);
       f.x += f.vx * dt;
       f.z += f.vz * dt;
       resolveArenaObstacles(f, this.arena.pillars);
-      writeMartialPose(f.ragdoll.target, f.x, 0, f.z, f.yaw, f.scale, {
-        anim: 'idle',
-        t: 0,
-        speedRatio: 0,
-        time: this.simTime,
-        twoHanded: weapon.twoHanded,
-        weaponDirOut: f.ragdoll.weaponDir,
-        weaponEdgeOut: f.ragdoll.weaponEdge,
-      });
+      this.poseReaction(f, f.reaction.kind === 'recoil' ? 'recoil' : 'hit', t);
       f.rig.setHitFlash(f.hitFlash, 0xffffff);
       f.rig.setTrail(false, 0xffffff);
       return;
@@ -965,23 +1337,7 @@ export class StrikeboundEngine {
 
     f.ragdoll.poseBlend = 0.94;
 
-    // Camera-relative movement direction
-    const midX = (this.fighters[0].x + this.fighters[1].x) * 0.5;
-    const midZ = (this.fighters[0].z + this.fighters[1].z) * 0.5;
-    let fwdX = midX - this.camera.position.x;
-    let fwdZ = midZ - this.camera.position.z;
-    if (this.cameraStyle === 'chase' && this.mode === 'cpu') {
-      fwdX = -Math.sin(this.chaseYaw);
-      fwdZ = -Math.cos(this.chaseYaw);
-    }
-    const fLen = Math.hypot(fwdX, fwdZ) || 1;
-    fwdX /= fLen;
-    fwdZ /= fLen;
-    const rightX = -fwdZ;
-    const rightZ = fwdX;
-
-    const wMoveX = fwdX * inp.moveY + rightX * inp.moveX;
-    const wMoveZ = fwdZ * inp.moveY + rightZ * inp.moveX;
+    const { x: wMoveX, y: wMoveZ } = this.worldMove(inp);
     const moveMag = Math.hypot(wMoveX, wMoveZ);
 
     const isFightActive = this.phase === 'fighting';
@@ -990,13 +1346,40 @@ export class StrikeboundEngine {
 
     if (isFightActive) {
       // Ultimate
-      if (inp.ultimatePressed && f.focus >= f.maxFocus && !f.attack && f.dodgeTimer <= 0) {
+      if (inp.ultimatePressed && f.focus >= f.maxFocus && !f.attack && f.dodgeTimer <= 0 && f.blinkTimer <= 0) {
         this.input.consume(f.binding, 'ultimate');
         this.startAttack(f, opp, 'ultimate');
       }
 
+      // Guard + direction = short blink
+      if (blinkInput && moveMag > 0.15 && f.dodgeTimer <= 0 && canCancel && f.attack?.id !== 'ultimate') {
+        if (spendStamina(f, BLINK.staminaCost, this.staminaCallbacks)) {
+          startBlink(f, wMoveX, wMoveZ);
+          this.elements.gust(f.id, f.x, f.y + 1.05 * f.scale, f.z, f.blinkDirX, f.blinkDirZ);
+          this.audio.playBlink(f.fighterClass);
+          showBlink(this.effects, f, 'off');
+        }
+      }
+
+      // Jump
+      if (inp.jumpPressed && canJump(f) && f.dodgeTimer <= 0 && f.blinkTimer <= 0 && canCancel) {
+        this.input.consume(f.binding, 'jump');
+        if (spendStamina(f, JUMP.staminaCost, this.staminaCallbacks)) {
+          f.attack = null;
+          f.whiffRecovering = false;
+          startJump(f, wMoveX, wMoveZ, 4.25 * prof.speedMul);
+          this.audio.playDodge();
+          if (f.gliding) {
+            this.effects.spawnPetals(f.x, f.y + 1.3 * f.scale, f.z, 14, 0xfdfaf0, 4, 1.8);
+            this.effects.spawnRing(f.x, f.y + 0.1, f.z, 0xf5d488, 0.25, 1.5, 0.28);
+          } else {
+            this.effects.spawnDust(f.x, f.z, 5, 1.8);
+          }
+        }
+      }
+
       // Dodge step
-      if (inp.dodgePressed && f.dodgeTimer <= 0 && canCancel && f.attack?.id !== 'ultimate') {
+      if (inp.dodgePressed && !f.airborne && f.blinkTimer <= 0 && f.dodgeTimer <= 0 && canCancel && f.attack?.id !== 'ultimate') {
         this.input.consume(f.binding, 'dodge');
         if (spendStamina(f, 20, this.staminaCallbacks)) {
           f.attack = null;
@@ -1014,12 +1397,12 @@ export class StrikeboundEngine {
           }
           f.yaw = Math.atan2(f.dodgeDirX, f.dodgeDirZ);
           this.audio.playDodge();
-          this.effects.spawnBurst(f.x, 0.18, f.z, 8, 0xd8cbb8, 4.0, -6, 0.3, 0.9);
+          this.effects.spawnBurst(f.x, 0.18, f.z, 8, this.grit(), 4.0, -6, 0.3, 0.9);
         }
       }
 
       // Parry / Early-Windup Feint Cancel
-      if (inp.parryPressed && f.dodgeTimer <= 0 && f.attack?.id !== 'ultimate') {
+      if (inp.parryPressed && !f.airborne && f.blinkTimer <= 0 && f.dodgeTimer <= 0 && f.attack?.id !== 'ultimate') {
         this.input.consume(f.binding, 'parry');
         if (f.attack && canFeintCancel(f)) {
           if (executeFeint(f, this.staminaCallbacks)) {
@@ -1047,8 +1430,36 @@ export class StrikeboundEngine {
         }
       }
 
+      // Guard + light up close = throw
+      if (
+        inp.lightPressed &&
+        inp.guardHeld &&
+        !f.airborne &&
+        !f.attack &&
+        f.blinkTimer <= 0 &&
+        f.dodgeTimer <= 0 &&
+        !isParryCommitted(f) &&
+        Math.hypot(opp.x - f.x, opp.z - f.z) < THROW.reach * 1.35
+      ) {
+        this.input.consume(f.binding, 'light');
+        if (spendStamina(f, THROW.staminaCost, this.staminaCallbacks)) {
+          startThrow(f);
+          this.audio.playWhoosh(false, 0.85);
+          this.updateGrapple(f, opp, inp, dt);
+          return;
+        }
+      }
+
       // Light / Heavy attacks (locked until recovery unless past active end)
-      if (f.dodgeTimer <= 0 && canCancel) {
+      if (f.airborne && f.blinkTimer <= 0) {
+        // One committed strike per jump
+        if (!f.airAttackUsed && !f.attack && (inp.heavyPressed || inp.lightPressed)) {
+          const kind = inp.heavyPressed ? 'air_heavy' : 'air_light';
+          this.input.consume(f.binding, inp.heavyPressed ? 'heavy' : 'light');
+          this.startAttack(f, opp, kind);
+          f.airAttackUsed = f.attack !== null;
+        }
+      } else if (f.dodgeTimer <= 0 && f.blinkTimer <= 0 && canCancel) {
         const distOpp = Math.hypot(opp.x - f.x, opp.z - f.z);
         if (inp.heavyPressed) {
           this.input.consume(f.binding, 'heavy');
@@ -1058,12 +1469,15 @@ export class StrikeboundEngine {
             this.startAttack(f, opp, 'meteor_breaker');
           } else if (f.comboStep === 1 && f.comboChainTimer > 0) {
             this.startAttack(f, opp, 'rising_fang');
+          } else if ((f.postDodgeWindow > 0 || f.sprinting) && !f.attack) {
+            f.postDodgeWindow = 0;
+            this.startAttack(f, opp, 'dash_heavy');
           } else {
-            this.startAttack(f, opp, 'heavy1');
+            this.startAttack(f, opp, heavyFor(f, opp, wMoveX, wMoveZ));
           }
         } else if (inp.lightPressed) {
           this.input.consume(f.binding, 'light');
-          if (f.postDodgeWindow > 0 && !f.attack) {
+          if ((f.postDodgeWindow > 0 || f.sprinting) && !f.attack) {
             f.postDodgeWindow = 0;
             this.startAttack(f, opp, 'phantom_thrust');
           } else if (f.comboStep === 1 && f.comboChainTimer > 0) {
@@ -1081,7 +1495,26 @@ export class StrikeboundEngine {
     let animT = 0;
     let speedRatio = 0;
 
-    if (f.dodgeTimer > 0) {
+    if (f.blinkTimer > 0) {
+      const before = 1 - f.blinkTimer / BLINK.duration;
+      f.blinkTimer = Math.max(0, f.blinkTimer - dt);
+      anim = 'blink';
+      animT = 1 - f.blinkTimer / BLINK.duration;
+      const fromX = f.x;
+      const fromZ = f.z;
+      const step = f.blinkDistance * (blinkTravel(animT) - blinkTravel(before));
+      f.x += f.blinkDirX * step;
+      f.z += f.blinkDirZ * step;
+      resolveArenaObstacles(f, this.arena.pillars);
+      f.ragdoll.translate(f.x - fromX, 0, f.z - fromZ);
+      // A little drift afterwards so the stop is not robotic
+      f.vx = f.blinkDirX * 2.4;
+      f.vz = f.blinkDirZ * 2.4;
+      f.yaw = Math.atan2(opp.x - f.x, opp.z - f.z);
+      f.rig.setTrail(false, 0xffffff);
+      if (f.blinkTimer <= 0) showBlink(this.effects, f, 'on');
+      else if (Math.floor(animT * 4) > Math.floor(before * 4)) showBlink(this.effects, f, 'along');
+    } else if (f.dodgeTimer > 0) {
       f.dodgeTimer -= dt;
       anim = 'dodge';
       animT = 1 - Math.max(0, f.dodgeTimer) / 0.46;
@@ -1089,36 +1522,43 @@ export class StrikeboundEngine {
       f.vx = f.dodgeDirX * spd;
       f.vz = f.dodgeDirZ * spd;
     } else if (f.attack) {
-      f.attackTime += dt;
+      this.tickAttackClock(f, inp, dt);
+      // A dive stays dangerous until the feet touch down
+      if (f.attack.id === 'air_heavy' && f.airborne) f.attackTime = Math.min(f.attackTime, f.attack.activeEnd * 0.92);
+      if (f.attack.id === 'ultimate') this.moveUltimate(f, dt);
       updateWhiffState(f);
       anim = f.attack.id;
       animT = Math.min(1, f.attackTime / f.attack.duration);
       const swinging =
         f.attack.multiHit !== undefined
           ? f.attackTime > f.attack.windup && f.attackTime < f.attack.activeEnd
-          : f.attackTime > f.attack.windup * 0.65 && f.attackTime < f.attack.activeEnd + 0.08;
-      f.rig.setTrail(swinging, f.attack.trailColor);
+          : f.attackTime > f.attack.windup * 0.92 && f.attackTime < f.attack.activeEnd + 0.05;
+      f.rig.setTrail(swinging && f.attack.id !== 'ultimate', f.attack.trailColor);
 
       let lunge = 0;
       if (f.attack.id === 'ultimate') {
-        const arch = prof.ultimateArchetype;
-        if (arch === 'iajutsu') {
-          lunge = f.attackTime > 0.44 && f.attackTime < 0.62 ? f.attack.lungeSpeed : 0;
-        } else if (arch === 'cleave') {
-          lunge = f.attackTime > 0.28 && f.attackTime < 0.62 ? f.attack.lungeSpeed : 0;
-        } else if (arch === 'earthshaker') {
-          lunge = f.attackTime > 0.34 && f.attackTime < 0.66 ? f.attack.lungeSpeed : 0;
-        } else {
-          lunge = f.attackTime < 0.25 ? -f.attack.lungeSpeed : 0;
-        }
+        lunge = runSpeed(f, dt);
+      } else if (f.attack.lungeSpeed < 0) {
+        // Strikes first, then springs back out of reach
+        const since = f.attackTime - contactTime(f.attack);
+        lunge = since > 0.03 && since < 0.27 ? f.attack.lungeSpeed * prof.speedMul : 0;
       } else {
         lunge =
           f.attackTime > f.attack.windup * 0.5 && f.attackTime < f.attack.activeEnd
             ? f.attack.lungeSpeed * prof.speedMul
             : 0;
       }
-      f.vx = Math.sin(f.yaw) * lunge;
-      f.vz = Math.cos(f.yaw) * lunge;
+      const heading = f.attack.id === 'ultimate' ? f.ultYaw : f.yaw;
+      f.vx = Math.sin(heading) * lunge;
+      f.vz = Math.cos(heading) * lunge;
+      if (f.charging || (f.attack.id === 'heavy_side' && f.attackTime < f.attack.windup)) {
+        f.yaw += shortestAngle(f.yaw, Math.atan2(opp.x - f.x, opp.z - f.z)) * Math.min(1, dt * (f.charging ? 4 : 10));
+      }
+      if (f.attack.id === 'heavy_side' && f.attackTime > 0.05 && f.attackTime < f.attack.windup * 0.95) {
+        const side = f.sideStep * 4.4 * prof.speedMul;
+        f.vx += Math.cos(f.yaw) * side;
+        f.vz -= Math.sin(f.yaw) * side;
+      }
 
       if (f.attackTime >= f.attack.duration) {
         f.attack = null;
@@ -1127,22 +1567,42 @@ export class StrikeboundEngine {
     } else {
       f.whiffRecovering = false;
       f.rig.setTrail(false, f.id === 0 ? 0x2de1c2 : 0xf05d4f);
-      const guarding = isFightActive && (inp.guardHeld || f.parryWindow > 0);
+      const parrying = isParryCommitted(f);
+      const guarding = isFightActive && !f.airborne && inp.guardHeld && !parrying;
       f.guardFactor = THREE.MathUtils.damp(f.guardFactor, guarding ? 1 : 0, 12, dt);
 
-      const maxSpd = (guarding ? 2.1 : f.exhaustedTimer > 0 ? 2.5 : 4.25) * prof.speedMul;
+      const sprinting = tickSprint(
+        f,
+        isFightActive && inp.sprintHeld && moveMag > 0.3 && !f.airborne && !guarding && !parrying,
+        dt
+      );
+      const maxSpd =
+        (guarding || parrying ? 2.1 : f.exhaustedTimer > 0 ? 2.5 : sprinting ? 4.25 * SPRINT.speedMul : 4.25) *
+        prof.speedMul;
       const tvx = isFightActive && moveMag > 0.05 ? wMoveX * maxSpd : 0;
       const tvz = isFightActive && moveMag > 0.05 ? wMoveZ * maxSpd : 0;
-      f.vx = THREE.MathUtils.damp(f.vx, tvx, 10, dt);
-      f.vz = THREE.MathUtils.damp(f.vz, tvz, 10, dt);
+      // Little steering in the air: a jump is a commitment
+      const grip = f.gliding ? 4 : f.airborne ? 1.6 : 10;
+      f.vx = THREE.MathUtils.damp(f.vx, tvx, grip, dt);
+      f.vz = THREE.MathUtils.damp(f.vz, tvz, grip, dt);
 
-      const toOppYaw = Math.atan2(opp.x - f.x, opp.z - f.z);
-      f.yaw += shortestAngle(f.yaw, toOppYaw) * Math.min(1, dt * 7.8);
+      // A sprint faces where it is going, which leaves the back open when running away
+      const wantYaw = sprinting ? Math.atan2(wMoveX, wMoveZ) : Math.atan2(opp.x - f.x, opp.z - f.z);
+      f.yaw += shortestAngle(f.yaw, wantYaw) * Math.min(1, dt * (sprinting ? 11 : 7.8));
 
       speedRatio = Math.hypot(f.vx, f.vz) / (4.25 * prof.speedMul);
-      if (f.parryWindow > 0.04) {
+      if (f.airborne) {
+        anim = 'jump';
+        animT = THREE.MathUtils.clamp(0.5 - f.vy / (2 * JUMP.speed), 0, 1);
+      } else if (f.landTimer > 0) {
+        anim = 'land';
+        animT = 1 - f.landTimer / JUMP.landing;
+      } else if (f.parryWindow > 0.04) {
         anim = 'parry';
-        animT = 1 - f.parryWindow / 0.38;
+        animT = Math.min(1, f.parryAge / 0.38);
+      } else if (guarding && f.reaction.kind === 'block_hit' && f.reaction.time < BLOCK_HIT_TIME) {
+        anim = 'block_hit';
+        animT = reactionProgress(f.reaction);
       } else if (guarding) {
         anim = 'guard';
       } else if (f.exhaustedTimer > 0 && speedRatio < 0.25) {
@@ -1156,19 +1616,212 @@ export class StrikeboundEngine {
     f.z += f.vz * dt;
     resolveArenaObstacles(f, this.arena.pillars);
 
-    writeMartialPose(f.ragdoll.target, f.x, 0, f.z, f.yaw, f.scale, {
+    writeMartialPose(f.ragdoll.target, f.x, f.y, f.z, f.yaw, f.scale, {
       anim,
       t: animT,
       speedRatio,
+      verticalSpeed: f.vy,
+      targetDist: Math.hypot(opp.x - f.x, opp.z - f.z),
+      targetHeight: opp.ragdoll.pos[BONE.CHEST].y - f.y,
       time: this.simTime + f.id * 0.45,
       isBrute: prof.isHeavyBody,
       twoHanded: weapon.twoHanded,
       fighterClass: f.fighterClass,
+      ragdollOut: f.ragdoll,
       weaponDirOut: f.ragdoll.weaponDir,
       weaponEdgeOut: f.ragdoll.weaponEdge,
+      charge: f.charging ? f.charge : undefined,
+      ...this.reactionPose(f),
     });
 
     f.rig.setHitFlash(f.hitFlash, 0xffffff);
+  }
+
+  private moveUltimate(f: Fighter, dt: number): void {
+    if (followRise(f)) this.landFighter(f);
+    const { hidden } = ULTIMATE_MOTIONS[f.fighterClass];
+    // Comes back out of the dark facing the marked spot
+    if (hidden && f.attackTime >= hidden[1] && f.attackTime - dt < hidden[1]) f.yaw = Math.atan2(f.ultAimX - f.x, f.ultAimZ - f.z);
+  }
+
+  private reactionPose(f: Fighter) {
+    const { hitPower, hitSide, hitLevel, hitBack, hitSeq, getupFrom } = f.reaction;
+    return { hitPower, hitSide, hitLevel, hitBack, hitSeq, getupFrom };
+  }
+
+  private poseReaction(f: Fighter, anim: 'hit' | 'recoil' | 'stagger' | 'getup', t: number): void {
+    writeMartialPose(f.ragdoll.target, f.x, f.y, f.z, f.yaw, f.scale, {
+      anim,
+      t,
+      speedRatio: 0,
+      time: this.simTime + f.id * 0.45,
+      twoHanded: getWeaponSpec(f.fighterClass).twoHanded,
+      fighterClass: f.fighterClass,
+      ragdollOut: f.ragdoll,
+      weaponDirOut: f.ragdoll.weaponDir,
+      weaponEdgeOut: f.ragdoll.weaponEdge,
+      ...this.reactionPose(f),
+    });
+  }
+
+  /** Both sides of a throw; the thrower also drives the victim's position. */
+  private updateGrapple(f: Fighter, opp: Fighter, inp: FighterInput, dt: number): void {
+    const weapon = getWeaponSpec(f.fighterClass);
+    let anim: Parameters<typeof writeMartialPose>[6]['anim'] = 'throw';
+    let t = 0;
+
+    if (f.throwState === 'held') {
+      if (inp.parryPressed) {
+        this.input.consume(f.binding, 'parry');
+        f.throwBreak = true;
+      }
+      const gap = 0.52 * (f.scale + opp.scale);
+      const k = Math.min(1, dt * 14);
+      f.x += (opp.x + Math.sin(opp.yaw) * gap - f.x) * k;
+      f.z += (opp.z + Math.cos(opp.yaw) * gap - f.z) * k;
+      f.vx = 0;
+      f.vz = 0;
+      f.yaw = Math.atan2(opp.x - f.x, opp.z - f.z);
+      anim = 'thrown';
+      t = Math.min(1, f.throwTime / (THROW.releaseTime - THROW.grabTime));
+    } else {
+      const event = tickThrow(f, opp, dt);
+      // Step into the grab, then plant the feet
+      const step = f.throwState === 'reach' ? 3.6 : 0;
+      f.yaw += shortestAngle(f.yaw, Math.atan2(opp.x - f.x, opp.z - f.z)) * Math.min(1, dt * (step ? 9 : 0));
+      f.vx = Math.sin(f.yaw) * step;
+      f.vz = Math.cos(f.yaw) * step;
+      if (event === 'grabbed') {
+        this.audio.playBlock();
+        this.input.rumble(opp.binding, 0.5, 0.5, 140);
+      } else if (event === 'broken') {
+        this.breakThrow(f, opp);
+      } else if (event === 'released') {
+        this.releaseThrow(f, opp);
+      }
+      if (f.throwState === 'miss') {
+        anim = 'throw_miss';
+        t = f.throwTime / THROW.missDuration;
+      } else {
+        t = Math.min(1, f.throwTime / THROW.duration);
+      }
+    }
+
+    f.ragdoll.poseBlend = 0.9;
+    f.x += f.vx * dt;
+    f.z += f.vz * dt;
+    resolveArenaObstacles(f, this.arena.pillars);
+    writeMartialPose(f.ragdoll.target, f.x, f.y, f.z, f.yaw, f.scale, {
+      anim,
+      t,
+      speedRatio: 0,
+      time: this.simTime + f.id * 0.45,
+      isBrute: FIGHTER_PROFILES[f.fighterClass].isHeavyBody,
+      twoHanded: weapon.twoHanded,
+      fighterClass: f.fighterClass,
+      ragdollOut: f.ragdoll,
+      weaponDirOut: f.ragdoll.weaponDir,
+      weaponEdgeOut: f.ragdoll.weaponEdge,
+    });
+    f.rig.setTrail(false, 0xffffff);
+    f.rig.setHitFlash(f.hitFlash, 0xffffff);
+  }
+
+  private breakThrow(f: Fighter, opp: Fighter): void {
+    const nx = Math.sin(f.yaw);
+    const nz = Math.cos(f.yaw);
+    f.recoverTimer = 0.32;
+    opp.recoverTimer = 0.22;
+    react(f, 'recoil', f.recoverTimer, 0.7);
+    react(opp, 'recoil', opp.recoverTimer, 0.4);
+    f.vx = -nx * 5;
+    f.vz = -nz * 5;
+    opp.vx = nx * 5;
+    opp.vz = nz * 5;
+    this.audio.playBlock();
+    this.effects.spawnDust((f.x + opp.x) * 0.5, (f.z + opp.z) * 0.5, 8, 2.6);
+    this.addCallout(opp.x, 2.35 * opp.scale, opp.z, 'BREAK FREE', '#38d6c4', 1.0);
+  }
+
+  private releaseThrow(f: Fighter, opp: Fighter): void {
+    const nx = Math.sin(f.yaw);
+    const nz = Math.cos(f.yaw);
+    const dmg = Math.round(THROW.damage * DAMAGE_SCALE * FIGHTER_PROFILES[f.fighterClass].damageMul);
+    opp.hp = Math.max(this.minHp, opp.hp - dmg);
+    opp.hitFlash = 1;
+    opp.comboCount = 0;
+    f.totalDamageDealt += dmg;
+    addFocus(f, 10);
+    addFocus(opp, dmg * 0.4);
+    this.hitstopTimer = 0.06;
+    this.shakeMag = Math.max(this.shakeMag, 0.4);
+    this.audio.playHit(true, 1);
+    this.input.rumble(f.binding, 0.3, 0.7, 150);
+    this.input.rumble(opp.binding, 0.7, 1.0, 230);
+    if (opp.hp <= 0) {
+      this.knockOut(f, opp, nx, nz, 9, 5);
+      return;
+    }
+    opp.ragdollTimer = 1.35;
+    react(opp, 'down');
+    opp.juggled = true;
+    opp.ragdoll.poseBlend = 0;
+    opp.ragdoll.applyImpulse(nx * 4.5, 2.6, nz * 4.5, -1, 0.016);
+    opp.ragdoll.topple(nx, nz, 7);
+    opp.vx = nx * 4.4;
+    opp.vz = nz * 4.4;
+    this.addCallout(opp.x, 2.2 * opp.scale, opp.z, `${dmg}`, '#fb923c', 1.15, 'THROW');
+  }
+
+  /** Colour of what flies up from the ground. */
+  private grit(): number {
+    return onWater() ? 0xdaf5f2 : 0xd8cbb8;
+  }
+
+  private landFighter(f: Fighter): void {
+    f.ragdoll.poseBlend = 0.94;
+    if (f.attack?.id === 'air_heavy') {
+      this.audio.playUltimateSlam();
+      this.shakeMag = Math.max(this.shakeMag, 0.34);
+      const px = f.x + Math.sin(f.yaw) * 1.1;
+      const pz = f.z + Math.cos(f.yaw) * 1.1;
+      this.effects.spawnDust(px, pz, 12, 3.6);
+      this.effects.spawnBurst(px, 0.12, pz, 12, this.grit(), 6.5, -13, 0.36, 1.0);
+    } else {
+      if (onWater()) this.audio.playWade(1);
+      else this.audio.playLand();
+      this.effects.spawnDust(f.x, f.z, f.attack ? 7 : 4, 1.8);
+    }
+  }
+
+  /**
+   * Side view that stays calm: it ignores small shifts, turns slowly, and never swings round
+   * when the fighters swap sides, because either side of the line is an equally good view.
+   */
+  private updateDuelCamera(f0: Fighter, f1: Fighter, midX: number, midZ: number, sep: number, dt: number): void {
+    let off = shortestAngle(this.duelCamSide, -Math.atan2(f1.z - f0.z, f1.x - f0.x));
+    if (off > Math.PI / 2) off -= Math.PI;
+    else if (off < -Math.PI / 2) off += Math.PI;
+    // Up close the line between them is jittery and matters less
+    const slack = sep < 2 ? 0.7 : 0.38;
+    const excess = Math.sign(off) * Math.max(0, Math.abs(off) - slack);
+    const turn = THREE.MathUtils.clamp(excess * 1.5, -DUEL_TURN_MAX, DUEL_TURN_MAX);
+    this.duelCamTurn = THREE.MathUtils.damp(this.duelCamTurn, turn, 3, dt);
+    this.duelCamSide += this.duelCamTurn * dt;
+
+    this.camFocus.x = THREE.MathUtils.damp(this.camFocus.x, midX, 4.5, dt);
+    this.camFocus.z = THREE.MathUtils.damp(this.camFocus.z, midZ, 4.5, dt);
+    this.camFocus.y = THREE.MathUtils.damp(this.camFocus.y, 1.26 + Math.max(f0.y, f1.y) * 0.12, 4, dt);
+    // Pull back quickly enough to keep both in frame, come in slowly
+    const dist = THREE.MathUtils.clamp(6.9 + sep * 0.6, 7.6, 14.8);
+    this.duelCamDist = THREE.MathUtils.damp(this.duelCamDist, dist, dist > this.duelCamDist ? 3.5 : 1.1, dt);
+
+    _camDesired.set(
+      this.camFocus.x + Math.sin(this.duelCamSide) * this.duelCamDist,
+      THREE.MathUtils.clamp(1.2 + this.duelCamDist * 0.12, 1.9, 3.4),
+      this.camFocus.z + Math.cos(this.duelCamSide) * this.duelCamDist
+    );
+    _camLook.copy(this.camFocus);
   }
 
   private updateCamera(dt: number): void {
@@ -1179,16 +1832,17 @@ export class StrikeboundEngine {
     const sep = Math.hypot(f1.x - f0.x, f1.z - f0.z);
 
     if (this.phase === 'home') {
-      const orbit = this.simTime * 0.16;
-      _camDesired.set(Math.sin(orbit) * 9.8, 3.0 + Math.sin(this.simTime * 0.4) * 0.22, Math.cos(orbit) * 9.8);
-      _camLook.set(0, 1.35, 0);
-    } else if (this.cameraStyle === 'chase' && this.mode === 'cpu') {
+      const sway = Math.sin(this.simTime * 0.22) * 0.22;
+      _camDesired.set(Math.sin(sway) * MENU.distance, 1.75, Math.cos(sway) * MENU.distance);
+      _camLook.set(0, 1.02, 0);
+    } else if (this.cameraStyle === 'chase' && this.mode !== 'local') {
       const inp0 = this.input.sample(f0.binding, dt);
       this.chaseYaw += inp0.camYawDelta;
       this.chasePitch = THREE.MathUtils.clamp(this.chasePitch + inp0.camPitchDelta, 0.08, 0.65);
       const toOppYaw = Math.atan2(f1.x - f0.x, f1.z - f0.z);
       const desiredYaw = toOppYaw + Math.PI;
-      this.chaseYaw += shortestAngle(this.chaseYaw, desiredYaw) * Math.min(1, dt * 1.6);
+      const chaseTurn = shortestAngle(this.chaseYaw, desiredYaw) * 1.6;
+      this.chaseYaw += THREE.MathUtils.clamp(chaseTurn, -CHASE_TURN_MAX, CHASE_TURN_MAX) * dt;
       const dist = 6.2;
       _camDesired.set(
         f0.x + Math.sin(this.chaseYaw) * Math.cos(this.chasePitch) * dist,
@@ -1197,18 +1851,7 @@ export class StrikeboundEngine {
       );
       _camLook.set(THREE.MathUtils.lerp(f0.x, f1.x, 0.35), 1.35, THREE.MathUtils.lerp(f0.z, f1.z, 0.35));
     } else {
-      const lineAng = Math.atan2(f1.z - f0.z, f1.x - f0.x);
-      const targetSide = -lineAng;
-      this.duelCamSide += shortestAngle(this.duelCamSide, targetSide) * Math.min(1, dt * 3.4);
-
-      const zoomDist = THREE.MathUtils.clamp(6.8 + sep * 0.62, 6.8, 15.2);
-      const elev = THREE.MathUtils.clamp(2.55 + sep * 0.16, 2.55, 5.2);
-      _camDesired.set(
-        midX + Math.sin(this.duelCamSide) * zoomDist,
-        elev,
-        midZ + Math.cos(this.duelCamSide) * zoomDist
-      );
-      _camLook.set(midX, 1.24, midZ);
+      this.updateDuelCamera(f0, f1, midX, midZ, sep, dt);
     }
 
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, 9, dt);
@@ -1216,17 +1859,67 @@ export class StrikeboundEngine {
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, 9, dt);
 
     this.shakeMag = Math.max(0, this.shakeMag - dt * 2.2);
-    _camLook.x += (Math.random() - 0.5) * this.shakeMag * 0.45;
-    _camLook.y += (Math.random() - 0.5) * this.shakeMag * 0.45;
+    // A short soft nudge instead of noise, which is tiring to watch
+    const nudge = Math.min(this.shakeMag, 0.6) * SHAKE_SCALE;
+    _camLook.y += Math.sin(this.simTime * 41) * nudge;
     this.camera.lookAt(_camLook);
 
     this.fovPunch = THREE.MathUtils.damp(this.fovPunch, 0, 7, dt);
-    const targetFov = 50 + this.fovPunch;
+    const targetFov = BASE_FOV + this.fovPunch * FOV_PUNCH_SCALE;
     if (Math.abs(targetFov - this.currentFov) > 0.05) {
       this.currentFov = targetFov;
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
     }
+  }
+
+  /** The winner finishes the swing and lands before taking the victory stance. */
+  private settleWinner(): void {
+    if (this.matchWinner === 'draw') return;
+    const w = this.fighters[this.matchWinner];
+    if (w.dead || w.attack || w.throwState || w.airborne) return;
+    if (w.landTimer > 0 || w.ragdollTimer > 0 || w.staggerTimer > 0) return;
+    w.victory = true;
+  }
+
+  private updateFinisher(): void {
+    if (this.director.takeCaption() && this.matchWinner !== 'draw') {
+      const w = this.fighters[this.matchWinner];
+      this.showBanner(FINISHER_CAPTIONS[w.fighterClass], `${w.label} Wins the Match`, 2.4);
+    }
+    for (const f of this.fighters) {
+      const inp = this.input.sample(f.binding, 0);
+      if ((inp.lightPressed || inp.heavyPressed || inp.ultimatePressed) && this.director.skip()) {
+        this.phaseTimer = Math.min(this.phaseTimer, 1);
+      }
+    }
+  }
+
+  /** Stone broken loose by ultimates is lit by the stage, so its shaders can only be built once that has loaded. */
+  private warmEffects(): void {
+    if (!this.pipeline) return;
+    this.effects.setCompileWarmup(true);
+    this.ultimateVfx.setCompileWarmup(true);
+    this.elements.setCompileWarmup(true);
+    this.pipeline.compile(this.scene, this.camera);
+    this.effects.setCompileWarmup(false);
+    this.ultimateVfx.setCompileWarmup(false);
+    this.elements.setCompileWarmup(false);
+  }
+
+  private stopCinematics(): void {
+    this.director.reset(this.camera);
+    this.ultimateVfx.reset();
+    this.elements.reset();
+    this.effects.reset();
+  }
+
+  /** Fight camera first, then whatever the director lays over it for this frame. */
+  private updateView(dt: number): void {
+    this.director.releaseCamera(this.camera);
+    this.updateCamera(dt);
+    this.director.applyCamera(this.camera, dt);
+    this.arena.hider.update(this.camera.position, this.fighters[0], this.fighters[1], dt);
   }
 
   private updateSimulation(rawDt: number): void {
@@ -1245,13 +1938,14 @@ export class StrikeboundEngine {
     if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - rawDt);
 
     if (this.hitstopTimer > 0) {
-      this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt * HITSTOP_RATE);
       this.shakeMag = Math.max(0, this.shakeMag - rawDt * 1.4);
-      this.updateCamera(rawDt * 0.2);
+      this.updateView(rawDt); // The freeze is for the fighters; a camera that stops too reads as lag
       return;
     }
 
-    const dt = rawDt * this.timeScale;
+    this.director.update(rawDt);
+    const dt = rawDt * this.timeScale * this.director.timeScale;
     const f0 = this.fighters[0];
     const f1 = this.fighters[1];
 
@@ -1262,7 +1956,7 @@ export class StrikeboundEngine {
         this.showBanner('Fight!', '', 0.9);
       }
     } else if (this.phase === 'fighting') {
-      this.roundTimer = Math.max(0, this.roundTimer - dt);
+      if (this.mode !== 'training') this.roundTimer = Math.max(0, this.roundTimer - dt);
       if (this.roundTimer <= 0) {
         const r0 = f0.hp / f0.maxHp;
         const r1 = f1.hp / f1.maxHp;
@@ -1270,7 +1964,9 @@ export class StrikeboundEngine {
       }
     } else if (this.phase === 'round_end') {
       this.phaseTimer -= rawDt;
-      if (this.phaseTimer < 1.9) {
+      this.settleWinner();
+      this.updateFinisher();
+      if (this.phaseTimer < 2.1) {
         this.timeScale = THREE.MathUtils.damp(this.timeScale, 1.0, 3.5, rawDt);
       }
       if (this.phaseTimer <= 0) {
@@ -1285,6 +1981,8 @@ export class StrikeboundEngine {
           this.startRound();
         }
       }
+    } else if (this.phase === 'match_end') {
+      this.settleWinner();
     }
 
     const i0 =
@@ -1294,19 +1992,29 @@ export class StrikeboundEngine {
     const i1 =
       this.phase === 'fighting'
         ? f1.binding === 'cpu'
-          ? computeEnemyAiInput(f1, f0, this.camera, this.difficulty, true, dt)
+          ? this.mode === 'training'
+            ? this.training.dummyInput(f1, f0, this.camera, this.difficulty, dt)
+            : computeEnemyAiInput(f1, f0, this.camera, this.difficulty, true, dt)
           : this.input.sample(f1.binding, dt)
         : this.input.sample('cpu', dt);
 
     if (this.phase === 'home') {
       for (const f of this.fighters) {
+        // Side by side, facing the player
+        const x = f.id === 0 ? -MENU.apart : MENU.apart;
+        f.ragdoll.translate(x - f.x, 0, -f.z);
+        f.x = x;
+        f.z = 0;
+        f.yaw = f.id === 0 ? MENU.turn : -MENU.turn;
         f.ragdoll.poseBlend = 0.94;
-        writeMartialPose(f.ragdoll.target, f.x, 0, f.z, f.yaw, f.scale, {
+        writeMartialPose(f.ragdoll.target, f.x, f.y, f.z, f.yaw, f.scale, {
           anim: 'idle',
           t: 0,
           speedRatio: 0,
-          time: this.simTime + f.id * 1.1,
+          time: this.simTime + f.id * 0.45,
           twoHanded: getWeaponSpec(f.fighterClass).twoHanded,
+          fighterClass: f.fighterClass,
+          ragdollOut: f.ragdoll,
           weaponDirOut: f.ragdoll.weaponDir,
           weaponEdgeOut: f.ragdoll.weaponEdge,
         });
@@ -1322,16 +2030,18 @@ export class StrikeboundEngine {
         this.resolveAttackHit(f0, f1);
         this.resolveAttackHit(f1, f0);
       }
+      if (this.mode === 'training' && this.phase === 'fighting') this.updateTraining(i0, dt);
 
       separateFighters(f0, f1);
     }
 
     const fixedStep = 1 / 60;
-    this.physicsAcc = Math.min(this.physicsAcc + dt, fixedStep * 2);
+    this.physicsAcc = Math.min(this.physicsAcc + dt, fixedStep * 3);
     let substeps = 0;
-    while (this.physicsAcc >= fixedStep && substeps < 2) {
+    while (this.physicsAcc >= fixedStep && substeps < 3) {
       substeps++;
       for (const f of this.fighters) {
+        this.smoother.capture(f);
         f.ragdoll.step(
           fixedStep,
           this.arena.pillars,
@@ -1339,7 +2049,7 @@ export class StrikeboundEngine {
           0.9,
           0.35,
           (bx, by, bz) => {
-            this.effects.spawnBurst(bx, by, bz, 8, 0xd8cbb8, 5.2, -12, 0.34, 0.92);
+            this.effects.spawnBurst(bx, by, bz, 8, this.grit(), 5.2, -12, 0.34, 0.92);
             this.effects.spawnDust(bx, bz, 5, 2.0);
             this.audio.playHit(false, 1);
             this.shakeMag = Math.max(this.shakeMag, 0.14);
@@ -1355,6 +2065,10 @@ export class StrikeboundEngine {
     }
 
     this.arena.update(this.simTime);
+    this.wading.update(this.fighters, dt, (x, z, speed) => {
+      this.audio.playWade(Math.min(0.9, speed * 0.11));
+      if (speed > 3) this.effects.spawnSplash(x, z, 5, 1.6, 0.12);
+    });
     this.effects.update(dt);
     for (let i = this.callouts.length - 1; i >= 0; i--) {
       const c = this.callouts[i];
@@ -1364,7 +2078,9 @@ export class StrikeboundEngine {
       if (c.life <= 0) this.callouts.splice(i, 1);
     }
 
-    this.updateCamera(rawDt);
+    const slowed = dt < rawDt * 0.8;
+    if (slowed) for (const f of this.fighters) this.smoother.blend(f, this.physicsAcc / fixedStep);
+    this.updateView(rawDt);
 
     for (const f of this.fighters) {
       const windProg =
@@ -1372,18 +2088,26 @@ export class StrikeboundEngine {
           ? f.attackTime / Math.max(0.05, f.attack.windup)
           : 0;
       const isParryWin = windProg > 0.52;
+      // Some fighters are out of sight for the middle of a blink
+      const { veil, wings } = BLINKS[f.fighterClass];
+      const blink = f.blinkTimer > 0 ? 1 - f.blinkTimer / BLINK.duration : -1;
+      f.rig.setBodyVisible(!(veil && blink > veil[0] && blink < veil[1]) && !isHidden(f));
+      f.rig.setWings(this.phase === 'home' || f.victory || f.gliding || f.attack?.id === 'ultimate' || (wings && blink >= 0) ? 1 : f.airborne ? 0.55 : f.sprinting ? 0.2 : 0);
       f.rig.syncFromRagdoll(
         f.ragdoll,
         f.yaw,
         f.guardFactor,
         f.parryFlash,
         f.focus >= f.maxFocus,
-        this.phase === 'fighting' ? windProg : 0,
+        this.phase === 'fighting' && f.attack?.id !== 'ultimate' ? windProg : 0, // Ultimates cannot be parried
         isParryWin,
-        this.camera.position
+        this.camera.position,
+        dt
       );
     }
-    this.ultimateVfx.update(this.fighters, this.camera.position);
+    if (slowed) for (const f of this.fighters) this.smoother.restore(f);
+    this.ultimateVfx.update(this.fighters, this.camera, dt);
+    this.elements.update(this.fighters, this.scorches, this.camera, dt);
   }
 
   private toFighterHud(f: Fighter, opp: Fighter, w: number, h: number): FighterHudState {
@@ -1408,6 +2132,8 @@ export class StrikeboundEngine {
       maxPosture: f.maxPosture,
       focus: Math.round(f.focus),
       maxFocus: f.maxFocus,
+      flashCharges: f.flashCharges,
+      flashProgress: f.flashTimer / FLASH.recharge,
       exhausted: f.exhaustedTimer > 0,
       guarding: f.guardFactor > 0.4,
       staggered: f.staggerTimer > 0,
@@ -1480,13 +2206,27 @@ export class StrikeboundEngine {
       bannerSub: this.bannerSub,
       bannerAlpha,
       stats,
+      training: this.mode === 'training' ? this.training.hud(f0, f1) : null,
     });
   }
 
   private onFrame(rawDt: number): void {
     this.simTime += rawDt;
     this.updateSimulation(rawDt);
-    this.renderer.render(this.scene, this.camera);
+    this.environment.setDim(this.director.dim);
+    this.effects.syncView(this.camera, this.sunLight, this.scene.environmentIntensity);
+    if (this.pipeline) {
+      const budget = this.pipeline.effectsBudget;
+      this.effects.density = budget;
+      this.ultimateVfx.rich = this.elements.rich = budget >= 0.5;
+      this.pipeline.focus = this.director.focus;
+      this.pipeline.focusDistance = this.director.focusDistance;
+      this.pipeline.exposure = this.environment.exposure;
+      this.pipeline.render(this.scene, this.camera, this.simTime);
+    } else {
+      this.renderer.toneMappingExposure = this.environment.exposure;
+      this.renderer.render(this.scene, this.camera);
+    }
 
     this.hudTimer += rawDt;
     if (this.hudTimer >= 0.08) {
@@ -1502,13 +2242,16 @@ export class StrikeboundEngine {
     this.input.detach();
     for (const f of this.fighters) {
       this.scene.remove(f.rig.group);
-      this.scene.remove(f.rig.trailMesh);
+      this.scene.remove(f.rig.trailGroup);
       if (f.rig.scarfMesh) this.scene.remove(f.rig.scarfMesh);
       f.rig.dispose();
     }
     this.effects.dispose();
     this.ultimateVfx.dispose();
+    this.elements.dispose();
     this.arena.dispose();
+    this.environment.dispose();
+    this.pipeline?.dispose();
     this.textures.dispose();
     this.audio.dispose();
     this.renderer.dispose();
