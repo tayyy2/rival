@@ -107,6 +107,7 @@ export const FIGHTER_TRAITS: Record<FighterClass, FighterTrait> = {
   impi: { name: 'Close In', blurb: 'Hits from inside half the reach deal 25% more.', closeDamage: 1.25 },
   crusader: { name: 'Through the Mail', blurb: 'A third of every blocked hit still goes through the guard.', pierce: 0.33 },
   ryukyu: { name: 'Blade Trap', blurb: 'Every parry, perfect or late, holds the opponent for half a second longer.', trap: 0.5 },
+  kalari: { name: 'Ribbon Steel', blurb: 'Part of every blow bends round a guard, and hits at the tip deal 15% more.', pierce: 0.2, tipDamage: 1.15 },
   rajput: { name: 'Into the Swing', blurb: 'Hits that catch the opponent in the middle of an attack deal 30% more.', interruptDamage: 1.3 },
   blaze: { name: 'Set Alight', blurb: 'Heavy punches leave the opponent burning for 3 seconds.', fire: 9 },
 };

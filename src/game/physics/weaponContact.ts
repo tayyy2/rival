@@ -4,6 +4,7 @@ import { knuckled, type Strike } from '../animation/poseTrack';
 import type { Fighter } from '../entities/player';
 import { getWeaponSpec } from '../weapons/definitions';
 import { BONE } from './ragdoll';
+import { WHIP_LINKS } from './whipBlade';
 
 /** Limbs as [from, to, thickness in metres at scale 1]. */
 const BODY: [number, number, number][] = [
@@ -115,6 +116,8 @@ export class WeaponTrace {
   private now: [Edge, Edge] = [edge(), edge()];
   /** Limb followed in the step before, null = nothing to sweep from yet. */
   private strike: Strike | null = null;
+  /** Where every point of a whip blade was in the step before. */
+  private whip: THREE.Vector3[] | null = null;
 
   public reset(): void {
     this.gap = Infinity;
@@ -127,7 +130,30 @@ export class WeaponTrace {
     this.point.copy(at);
   }
 
+  /** A limber blade is followed point by point, in the shape it really has. */
+  private followWhip(points: THREE.Vector3[], def: Fighter, fresh: boolean): void {
+    this.whip ??= points.map((p) => p.clone());
+    const last = this.whip;
+    if (fresh) last.forEach((p, i) => p.copy(points[i]));
+    for (let s = 1; s <= SWEEP; s++) {
+      for (let i = 0; i < WHIP_LINKS; i++) {
+        _from.lerpVectors(last[i], points[i], s / SWEEP);
+        _to.lerpVectors(last[i + 1], points[i + 1], s / SWEEP);
+        this.note(distanceToBody(_from, def), _from);
+        this.note(distanceToBody(_p.lerpVectors(_from, _to, 0.5), def), _p);
+      }
+      this.note(distanceToBody(_to, def), _to);
+    }
+    last.forEach((p, i) => p.copy(points[i]));
+  }
+
   public follow(att: Fighter, def: Fighter): void {
+    const { whip, strike } = att.ragdoll;
+    if (whip && strike === 'right') {
+      this.followWhip(whip.pos, def, this.strike !== strike);
+      this.strike = strike;
+      return;
+    }
     const count = strikingEdges(att, this.now);
     const fresh = this.strike !== att.ragdoll.strike;
     this.strike = att.ragdoll.strike;

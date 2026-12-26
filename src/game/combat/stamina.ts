@@ -1,4 +1,5 @@
 import { FIGHTER_PROFILES } from '../types';
+import { buffOf } from './awaken';
 import { Fighter } from '../entities/player';
 import { getTrait } from './traits';
 
@@ -46,7 +47,7 @@ export function tickStaminaAndPosture(f: Fighter, guardHeld: boolean, dt: number
     f.staminaDelay -= dt;
   } else {
     const isGuarding = guardHeld && !f.attack && f.dodgeTimer <= 0;
-    const rate = isGuarding ? 8.5 : prof.staminaRegen;
+    const rate = isGuarding ? 8.5 : prof.staminaRegen * buffOf(f).stamina;
     f.stamina = Math.min(f.maxStamina, f.stamina + rate * dt);
   }
 

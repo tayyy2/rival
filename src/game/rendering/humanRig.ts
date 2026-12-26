@@ -5,7 +5,7 @@ import { FighterClass } from '../types';
 import { knuckled, type Pair } from '../animation/poseTrack';
 import { ActiveRagdoll, BONE } from '../physics/ragdoll';
 import { ClothChains } from './cloth';
-import { lightFighter } from './fighterLight';
+import { lightFighter, lightForm } from './fighterLight';
 import { createOutfitMaterial, loadOutfit } from './outfits';
 import { retireMaterial } from './warmUp';
 
@@ -550,6 +550,10 @@ export class HumanRig {
       m.emissive.setHex(amount > 0.02 ? colorHex : 0x000000);
       m.emissiveIntensity = amount * 0.016; // A brief glint; scanned skin and cloth blow out easily
     }
+  }
+
+  public setForm(power: number, color: number, hot: number): void {
+    for (const m of this.materials) lightForm(m, power, color, hot);
   }
 
   public dispose(): void {

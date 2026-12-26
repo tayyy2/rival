@@ -8,6 +8,7 @@ import './padNav.css';
  *   data-nav-scope    container whose buttons can be focused; none on screen = pads are left to the fight
  *   data-nav-zone     "p1" / "p2" card that only that player's pad enters when two pads share the home screen
  *   data-nav-default  where the cursor starts
+ *   data-nav-pick     fighter picture: resting the cursor on it is enough to choose it, by pad or by WASD (P1) and arrows (P2)
  *   data-nav-back     clicked by B
  *   data-nav-start    clicked by Start
  *   data-nav-grace    ms during which a fresh screen ignores presses, for players still mashing
@@ -19,6 +20,19 @@ type CursorId = 'shared' | 'p1' | 'p2';
 const BTN = { A: 0, B: 1, VIEW: 8, START: 9, R3: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 } as const;
 const REPEAT_DELAY = 380;
 const REPEAT_EVERY = 125;
+/** ms the cursor must stay on a fighter to choose it; longer than a repeat, so holding a direction passes over the others. */
+const PICK_REST = 150;
+
+const KEYS: Record<string, [zone: 'p1' | 'p2', dir: Dir]> = {
+  KeyW: ['p1', 'up'],
+  KeyA: ['p1', 'left'],
+  KeyS: ['p1', 'down'],
+  KeyD: ['p1', 'right'],
+  ArrowUp: ['p2', 'up'],
+  ArrowLeft: ['p2', 'left'],
+  ArrowDown: ['p2', 'down'],
+  ArrowRight: ['p2', 'right'],
+};
 
 interface Cursor {
   el: HTMLElement | null;
@@ -56,16 +70,20 @@ function readDir(gp: Gamepad, held: Dir | null): Dir | null {
 function navButtons(id: CursorId): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>('[data-nav-scope] button:not(:disabled)')].filter((b) => {
     if (b.getClientRects().length === 0) return false;
-    const zone = b.closest<HTMLElement>('[data-nav-zone]')?.dataset.navZone;
+    const zone = zoneOf(b);
     return id === 'shared' || !zone || zone === id;
   });
 }
 
-function defaultButton(id: CursorId, buttons: HTMLElement[]): HTMLElement | null {
-  const own =
-    id !== 'shared' &&
-    buttons.find((b) => b.getAttribute('aria-pressed') === 'true' && b.closest(`[data-nav-zone="${id}"]`));
-  return own || buttons.find((b) => b.hasAttribute('data-nav-default')) || buttons[0] || null;
+const isPick = (b: HTMLElement) => b.hasAttribute('data-nav-pick');
+const zoneOf = (b: HTMLElement) => b.closest<HTMLElement>('[data-nav-zone]')?.dataset.navZone;
+
+/** The picture of the fighter a card has chosen. */
+const chosenIn = (zone: string | undefined) =>
+  document.querySelector<HTMLElement>(`[data-nav-scope] [data-nav-zone="${zone}"] [data-nav-pick][aria-pressed="true"]`);
+
+function defaultButton(id: CursorId, buttons: HTMLElement[], card: 'p1' | 'p2'): HTMLElement | null {
+  return chosenIn(id === 'shared' ? card : id) || buttons.find((b) => b.hasAttribute('data-nav-default')) || buttons[0] || null;
 }
 
 function nearest(from: DOMRect, buttons: HTMLElement[]): HTMLElement | null {
@@ -132,6 +150,9 @@ export function usePadNav(options: PadNavOptions): boolean {
       p2: { el: null, scope: null, rect: null },
     };
     let marked = new Map<HTMLElement, string>();
+    /** Fighters a cursor has just moved to and will choose if it stays. */
+    const resting = new Map<CursorId, { el: HTMLElement; until: number }>();
+    const keyed: Partial<Record<'p1' | 'p2', HTMLElement>> = {};
 
     const setActive = (on: boolean) => {
       if (on === active) return;
@@ -147,12 +168,18 @@ export function usePadNav(options: PadNavOptions): boolean {
       return hud.p2.binding === `pad${pad}` ? 'p2' : 'shared';
     };
 
+    /** Where a pad that moves over the whole screen starts: the card of the player holding it. */
+    const ownCard = () => {
+      const { p1, p2 } = latest.current.hud;
+      return p2.binding.startsWith('pad') && !p1.binding.startsWith('pad') ? 'p2' : 'p1';
+    };
+
     /** Keeps a cursor on a live button after screens change or cards re-render. */
     const settle = (id: CursorId): HTMLElement | null => {
       const cur = cursors[id];
       const buttons = navButtons(id);
       if (!cur.el || cur.scope !== scope || !buttons.includes(cur.el)) {
-        cur.el = cur.rect && cur.scope === scope ? nearest(cur.rect, buttons) : defaultButton(id, buttons);
+        cur.el = cur.rect && cur.scope === scope ? nearest(cur.rect, buttons) : defaultButton(id, buttons, ownCard());
         cur.scope = scope;
       }
       cur.rect = cur.el?.getBoundingClientRect() ?? null;
@@ -167,6 +194,8 @@ export function usePadNav(options: PadNavOptions): boolean {
           if (el) next.set(el, next.has(el) ? 'both' : id);
         }
       }
+      if (keyed.p1) next.set(keyed.p1, 'p1');
+      if (keyed.p2) next.set(keyed.p2, 'p2');
       for (const el of marked.keys()) if (!next.has(el)) el.removeAttribute('data-pad-focus');
       for (const [el, v] of next) if (el.dataset.padFocus !== v) el.dataset.padFocus = v;
       marked = next;
@@ -212,10 +241,21 @@ export function usePadNav(options: PadNavOptions): boolean {
           else if (wasActive) {
             // The first touch only shows where the cursor is
             const el = settle(id);
-            if (el && just(BTN.A)) el.click();
-            else if (el && dir && (turned || repeats)) {
-              const to = step(el, dir, navButtons(id));
-              if (to) cursors[id].el = to;
+            if (el && just(BTN.A)) {
+              resting.delete(id);
+              el.click();
+            } else if (el && dir && (turned || repeats)) {
+              const all = navButtons(id);
+              // The last row of the fighters is a short one: it is still the next stop on the way down
+              const grid = all.filter((b) => b.parentElement === el.parentElement && chosenIn(zoneOf(el))?.parentElement === b.parentElement);
+              let to = step(el, dir, grid) ?? step(el, dir, all);
+              // Coming in from outside lands on the fighter already chosen
+              if (to && isPick(to) && el.parentElement !== to.parentElement) to = chosenIn(zoneOf(to)) ?? to;
+              if (to) {
+                cursors[id].el = to;
+                if (isPick(to)) resting.set(id, { el: to, until: now + PICK_REST });
+                else resting.delete(id);
+              }
             }
           }
         } else if (!scope && hud.mode === 'training' && hud.phase === 'fighting') {
@@ -226,6 +266,13 @@ export function usePadNav(options: PadNavOptions): boolean {
         st.down = down;
         st.dir = dir;
       });
+      for (const [id, r] of resting) {
+        if (now < r.until) continue;
+        resting.delete(id);
+        if (r.el === keyed.p1) delete keyed.p1;
+        if (r.el === keyed.p2) delete keyed.p2;
+        if (r.el.isConnected) r.el.click();
+      }
       mark(ids);
     };
     frame = requestAnimationFrame(tick);
@@ -234,6 +281,15 @@ export function usePadNav(options: PadNavOptions): boolean {
       if (e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key)) return;
       setActive(false);
       latest.current.onDevice('kbm');
+      const move = KEYS[e.code];
+      if (!move || latest.current.hud.phase !== 'home') return;
+      const [zone, dir] = move;
+      const from = keyed[zone] ?? chosenIn(zone);
+      const to = from && step(from, dir, navButtons(zone).filter((b) => isPick(b) && zoneOf(b) === zone));
+      if (!to) return;
+      e.preventDefault();
+      keyed[zone] = to;
+      resting.set(zone, { el: to, until: performance.now() + PICK_REST });
     };
     const onMouse = (e: MouseEvent) => {
       // A pad lying on the same desk makes the mouse twitch

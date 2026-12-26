@@ -10,6 +10,7 @@ import {
   InputBinding,
 } from '../types';
 import { ActiveRagdoll } from '../physics/ragdoll';
+import { WhipBlade } from '../physics/whipBlade';
 import { WeaponTrace } from '../physics/weaponContact';
 import { StickmanVisualRig } from '../rendering/stickmanMesh';
 import { ArenaTextures } from '../rendering/textures';
@@ -59,6 +60,9 @@ export interface Fighter {
   rig: StickmanVisualRig;
   ablaze: Ablaze;
   hitFlash: number;
+  /** Seconds left of the awakened form, and of its opening. */
+  formTimer: number;
+  formRise: number;
   guardFactor: number;
   parryWindow: number;
   /** Seconds since the parry was pressed; early contact is a perfect parry. */
@@ -151,6 +155,7 @@ export function createFighter(
   const weapon = getWeaponSpec(fighterClass);
   const ragdoll = new ActiveRagdoll(profile.scale, profile.hasScarf);
   ragdoll.useTwoHandGrip = weapon.twoHanded;
+  if (weapon.whip) ragdoll.whip = new WhipBlade(weapon.whip * profile.scale);
 
   const rig = new StickmanVisualRig({
     playerSlot: slot,
@@ -215,6 +220,8 @@ export function createFighter(
     rig,
     ablaze: { left: 0, rate: 0, debt: 0 },
     hitFlash: 0,
+    formTimer: 0,
+    formRise: 0,
     guardFactor: 0,
     parryWindow: 0,
     parryAge: 99,
@@ -341,6 +348,7 @@ export function resetFighterForRound(f: Fighter, startX: number, startYaw: numbe
   f.throwTime = 0;
   f.throwBreak = false;
   f.hitFlash = 0;
+  f.formTimer = f.formRise = 0;
   f.comboStep = 0;
   f.comboCount = 0;
   f.comboTimer = 0;

@@ -7,6 +7,8 @@ import { GripState, Pair, Strike } from '../animation/poseTrack';
 import { HumanRig, loadHumanModel } from './humanRig';
 import { retireMaterial } from './warmUp';
 import { SwingTrail } from './swingTrail';
+import { lightForm } from './fighterLight';
+import { WhipMesh } from './whipMesh';
 import { WeaponProp, loadShieldProp, loadWeaponProp } from './weaponProps';
 
 const _vA = new THREE.Vector3();
@@ -114,6 +116,8 @@ export class StickmanVisualRig {
   private leftGripFront = 0;
   private maxLeftGrip = 0.45;
   private readonly props: WeaponProp[] = [];
+  /** Blade of a whip sword; its hilt is an ordinary prop. */
+  private readonly whip: WhipMesh | null = null;
   private isDisposed = false;
   /** Set by the engine once the player can see this fighter. */
   public shown = false;
@@ -270,6 +274,7 @@ export class StickmanVisualRig {
         case 'crusader':
         case 'ryukyu':
         case 'rajput':
+        case 'kalari':
         case 'valkyrie':
         case 'dragoon':
           return {
@@ -1599,6 +1604,11 @@ export class StickmanVisualRig {
     const weapon = getWeaponSpec(opts.fighterClass);
     this.leftGripBack = weapon.twoHanded ? weapon.leftGripBack : 0;
     this.leftGripFront = weapon.leftGripFront;
+    if (weapon.whip) {
+      this.whip = new WhipMesh(s);
+      this.group.add(this.whip.mesh);
+      this.disposables.push(this.whip);
+    }
     this.setBuiltInBodyVisible(false);
     this.ready = this.loadRealisticModels(opts, accentMat);
   }
@@ -1657,6 +1667,7 @@ export class StickmanVisualRig {
   public get modelParts(): THREE.Object3D[] {
     const parts: THREE.Object3D[] = [this.weaponGroup, this.offhandGroup, this.shieldMesh];
     if (this.human) parts.push(this.human.root);
+    if (this.whip) parts.push(this.whip.mesh);
     return parts;
   }
 
@@ -1671,6 +1682,13 @@ export class StickmanVisualRig {
       }
     });
     this.human?.setHitFlash(amount, colorHex);
+  }
+
+  /** Colour of the awakened form over clothes, hair and weapon; power 0 = none. */
+  public setForm(power: number, color: number, hot: number): void {
+    this.human?.setForm(power, color, hot);
+    for (const { material } of this.props) if (material) lightForm(material, power, color, hot);
+    if (this.whip) lightForm(this.whip.material, power, color, hot);
   }
 
   public setTrail(active: boolean, colorHex: number, strength = 1): void {
@@ -1727,6 +1745,12 @@ export class StickmanVisualRig {
         this.trails[1].push(_mid.lerpVectors(_vA, _vB, TRAIL_FROM), _vB);
       }
       ends(left ? this.offhandGroup : this.weaponGroup, this.weaponBaseWorld, this.weaponTipWorld);
+      const limber = ragdoll.whip?.pos;
+      if (limber) {
+        this.weaponTipWorld.copy(limber[limber.length - 1]);
+        this.trails[0].push(_mid.copy(limber[Math.floor(limber.length * 0.5)]), this.weaponTipWorld);
+        return;
+      }
       ends(this.weaponGroup, _vA, _vB);
       this.trails[0].push(_mid.lerpVectors(_vA, _vB, TRAIL_FROM), _vB);
       return;
@@ -1854,6 +1878,7 @@ export class StickmanVisualRig {
     const punch = this.pair === 'punch';
     this.placeWeapon(this.offhandGroup, this.human?.gripL ?? haL, punch ? leftEdge : leftDir, punch ? leftDir : leftEdge, gripSlide);
     this.placeWeapon(this.weaponGroup, this.human?.gripR ?? haR, punch ? weaponEdge : weaponDir, punch ? weaponDir : weaponEdge, gripSlide);
+    if (this.whip && ragdoll.whip) this.whip.update(ragdoll.whip.pos, this.weaponGroup.position, _fwd);
     this.followStrike(ragdoll);
 
     if (focusFull) {
@@ -1957,6 +1982,7 @@ export class StickmanVisualRig {
     this.isDisposed = true;
     this.human?.dispose();
     for (const { material } of this.props) if (material) retireMaterial(`${this.fighterClass}/weapon`, material);
+    if (this.whip) retireMaterial(`${this.fighterClass}/whip`, this.whip.material);
     for (const trail of this.trails) trail.dispose();
     this.disposables.forEach((d) => d.dispose());
   }

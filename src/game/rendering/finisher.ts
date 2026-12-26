@@ -40,6 +40,7 @@ const WEAPON_FAMILY: Record<FighterClass, WeaponFamily> = {
   ryukyu: 'staff',
   rajput: 'blade',
   blaze: 'crusher',
+  kalari: 'blade',
 };
 
 export const FINISHER_CAPTIONS: Record<FighterClass, string> = {
@@ -74,6 +75,7 @@ export const FINISHER_CAPTIONS: Record<FighterClass, string> = {
   ryukyu: 'The Gate Is Shut',
   rajput: 'With Honour',
   blaze: 'Down and Out',
+  kalari: 'One Last Ribbon',
 };
 
 type Key = [seconds: number, value: number];
@@ -340,7 +342,7 @@ export class CinematicDirector {
   private updateUltimate(lead: Fighter, rawDt: number): void {
     const live = lead.attack?.id === 'ultimate' && lead.attackTime < lead.attack.activeEnd;
     this.timeScale = live ? curve(ULT_TIME, this.t) : THREE.MathUtils.damp(this.timeScale, 1, 8, rawDt);
-    this.dim = THREE.MathUtils.damp(this.dim, live ? 0.3 : 0, live ? 7 : 4, rawDt);
+    this.dim = THREE.MathUtils.damp(this.dim, live ? 0.46 : 0, live ? 7 : 4, rawDt);
     this.weight = THREE.MathUtils.smoothstep(this.t, 0, 0.45) * (1 - THREE.MathUtils.smoothstep(this.t, 0.6, 1.3));
     if (!live && this.t > 1.3 && this.dim < 0.01) {
       this.mode = 'idle';
@@ -509,14 +511,16 @@ export class SlowMotionSmoother {
   private readonly after: THREE.Vector3[][];
 
   constructor() {
-    const buffer = () => [0, 1].map(() => Array.from({ length: 22 }, () => new THREE.Vector3()));
+    const buffer = () => [0, 1].map(() => Array.from({ length: 44 }, () => new THREE.Vector3()));
     this.before = buffer();
     this.after = buffer();
   }
 
   private static node(f: Fighter, i: number): THREE.Vector3 | undefined {
-    const n = f.ragdoll.pos.length;
-    return i < n ? f.ragdoll.pos[i] : f.ragdoll.scarfPos[i - n];
+    const { pos, scarfPos, whip } = f.ragdoll;
+    if (i < pos.length) return pos[i];
+    i -= pos.length;
+    return i < scarfPos.length ? scarfPos[i] : whip?.pos[i - scarfPos.length];
   }
 
   /** Call right before a physics step. */

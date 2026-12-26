@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Strike } from '../animation/poseTrack';
 import { ARENA_RADIUS, PillarObstacle } from '../types';
+import type { WhipBlade } from './whipBlade';
 
 // 14-node Verlet active humanoid ragdoll skeleton indices
 export const BONE = {
@@ -138,6 +139,9 @@ export class ActiveRagdoll {
   /** Limb that does the hitting in the current move. */
   public strike: Strike = 'right';
 
+  /** The blade of a whip sword, which goes its own way behind the hand. */
+  public whip: WhipBlade | null = null;
+
   // Flowing 8-node Verlet scarf ribbon
   public hasScarf: boolean;
   public scarfPos: THREE.Vector3[] = [];
@@ -163,6 +167,7 @@ export class ActiveRagdoll {
   }
 
   public resetAt(x: number, y: number, z: number): void {
+    this.whip?.reset();
     const s = this.scale;
     const layout: [number, number, number][] = [
       [0, 0.92 * s, 0], // pelvis
@@ -445,6 +450,8 @@ export class ActiveRagdoll {
         }
       }
     }
+
+    this.whip?.step(this.pos[BONE.HA_R], this.weaponDir);
 
     // 3. Flowing 8-node Verlet cloth scarf physics
     if (this.hasScarf) {

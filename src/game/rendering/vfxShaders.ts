@@ -188,6 +188,7 @@ const STREAK_FRAG = /* glsl */ `
   uniform float uPower;
   uniform float uSeed;
   uniform float uErode;
+  uniform float uVivid;
   uniform vec2 uGrain;
   void main() {
     float age = vStreak.x;
@@ -198,8 +199,8 @@ const STREAK_FRAG = /* glsl */ `
     float body = smoothstep(uErode + age * 0.55, uErode + age * 0.55 + 0.4, fine * 0.75 + broad * 0.45) * live * live;
     float edge = pow(live, 14.0) * 1.6;
     float a = (body * 0.75 + edge) * vStreak.z * smoothstep(0.3, 1.4, vDepth);
-    vec3 col = mix(uColor, vec3(1.0), clamp(edge * 0.75 + body * live * 0.25, 0.0, 0.9));
-    gl_FragColor = vec4(col * a * uPower, a * 0.12);
+    vec3 col = mix(uColor, vec3(1.0), clamp(edge * 0.75 + body * live * 0.25, 0.0, 0.9) * (1.0 - uVivid * 0.72));
+    gl_FragColor = vec4(col * a * uPower, min(1.0, a * (0.12 + uVivid * 0.55 * uPower)));
   }
 `;
 
@@ -210,6 +211,8 @@ export function createStreakMaterial(): THREE.ShaderMaterial {
     uPower: { value: 1 },
     uSeed: { value: 0 },
     uErode: { value: 0.15 },
+    /** 1 = keeps its colour instead of burning out to white. */
+    uVivid: { value: 0 },
     uGrain: { value: new THREE.Vector2(0.5, 2) },
   });
 }

@@ -84,6 +84,7 @@ export const BLINKS: Record<FighterClass, BlinkStyle> = {
   // Slides on straight feet, hips low
   ryukyu: { base: 'guard', y: 0.7, dive: 0.02, feet: 'glide', tw: 32 },
   // Slips through on one turn
+  kalari: { base: 'carry', y: 0.78, dive: 0.08, feet: 'glide', turns: 1, hop: 0.05, l: [-0.54, 0.1, 0.06] },
   rajput: { base: 'carry', y: 0.72, dive: 0.12, feet: 'glide', turns: 1 },
   // Bobs under and comes up somewhere else
   blaze: { base: 'guard', y: 0.54, dive: 0.3, feet: 'step', tw: 26 },

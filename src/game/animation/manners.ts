@@ -85,6 +85,7 @@ export const MANNERS: Record<FighterClass, Manner> = {
   // Breathes from the belly, sinking into the back leg
   ryukyu: { pace: 0.28, breath: 0.014, sway: 0.008, drift: 0.01, habit: { every: 5.5, lasts: 1.8, l: [0.03, -0.04, 0.05], r: [0, 0, -0.03], tw: 5, y: -0.026 }, cadence: 1.14, lift: 0.7, bob: 0.35, roll: 0.45, lean: -0.01 },
   // Rocks over the long stance, the front point measuring
+  kalari: { pace: 0.34, breath: 0.01, sway: 0.03, drift: 0.05, habit: { every: 3.6, lasts: 1.6, r: [0.04, 0.05, 0.04], d: [0.45, -0.2, 0.3], tw: 7, y: -0.02 }, cadence: 1.14, lift: 0.8, bob: 0.5, roll: 0.9, lean: 0 },
   rajput: { pace: 0.42, breath: 0.009, sway: 0.03, drift: 0.02, habit: { every: 3.8, lasts: 0.8, l: [0, 0.03, 0.08], r: [0, -0.02, -0.03], tw: 8, ln: 0.03, y: -0.02 }, cadence: 1.08, lift: 1.05, bob: 0.8, roll: 1, lean: 0.03 },
   // Up on his toes, head always moving; now and then a jab at nobody
   blaze: { pace: 0.5, breath: 0.008, sway: 0.04, bounce: 0.021, weave: 0.075, drift: 0, habit: { every: 3.1, lasts: 0.34, l: [0.09, 0.01, 0.3], tw: 24, ln: 0.03, sd: 0.02 }, cadence: 1.2, lift: 0.9, bob: 0.8, roll: 1.1, lean: 0.01 },

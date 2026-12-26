@@ -399,6 +399,18 @@ const OUTFITS: Record<FighterClass, Record<string, Dye>> = {
     foam: ['silk', 0xa82028, 0xa82028],
     turban: ['silk', 0x146a8c, 0xb01c22],
   },
+  // Whip sword dancer: plum vest over cream trousers, rose wrap, long sash and scarves in the player colour
+  kalari: {
+    robe: ['silk', 0x5a2c48, 0x5a2c48, 1.05],
+    cloth: ['brocade', 0xe8d8c8, 0xe8d8c8],
+    pants: ['linen', 0xe6dccb, 0xe6dccb],
+    wrap: ['silk', 0x9c3a34, 0x9c3a34, 1.05],
+    anklet: ['wrap', 0xd8ccb8, 0xd8ccb8],
+    sash: ['silk', 0x1688a4, 0xc4242a, 1.1],
+    leather: ['leather', 0x4a3028, 0x4a3028],
+    gilt: ['gilt', 0xd0a45c, 0xd0a45c],
+    hair: ['hair', 0x5e2a20, 0x5e2a20, 1.05],
+  },
   // Fire boxer, the one fighter with a power: scorched arms, glowing wraps, open black jacket
   blaze: {
     jacket: ['leather', 0x242022, 0x261f1f],

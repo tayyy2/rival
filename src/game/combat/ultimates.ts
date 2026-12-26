@@ -83,6 +83,7 @@ export const ULTIMATE_MOTIONS: Record<FighterClass, UltimateMotion> = {
   impi: { area: { kind: 'mark', radius: 2.7 }, beats: ['strike', 'strike', 'strike', 'slam'], lift: 1.7, run: { from: 0.34, to: 0.6, max: 7.6, gap: 1.8 } },
   crusader: { area: { kind: 'mark', radius: 2.4 }, beats: ['strike', 'slam', 'slam'], lift: 1.6, run: { from: 0.3, to: 0.52, max: 6, gap: 1.2 } },
   ryukyu: { area: { kind: 'mark', radius: 2.3 }, beats: ['strike', 'strike', 'strike', 'strike', 'slam'], lift: 1.3, run: { from: 0.28, to: 0.48, max: 6.4, gap: 1.15 } },
+  kalari: { area: { kind: 'mark', radius: 2.8 }, beats: ['cut', 'cut', 'cut', 'cut', 'cut', 'cut'], lift: 1.1, topple: 0.8, run: { from: 0.2, to: 0.46, max: 7.6, gap: 1.75 } },
   rajput: { area: { kind: 'mark', radius: 2.4 }, beats: ['strike', 'cut', 'cut', 'slam'], lift: 1.6, run: { from: 0.28, to: 0.5, max: 7.2, gap: 1.25 } },
 };
 

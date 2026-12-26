@@ -79,7 +79,7 @@ export function controlsLine(binding: InputBinding): string {
     `${k.parry} Parry`,
     `${k.jump} Jump`,
     k.run === k.dodge ? `${k.dodge} Dodge (hold Run, when hit Flash)` : `${k.dodge} Dodge (when hit Flash) · ${k.run} Run`,
-    `${k.ultimate} Ultimate`,
+    `${k.ultimate} Ultimate (+${k.guard} Transform)`,
   ].join(' · ');
 }
 
@@ -103,5 +103,6 @@ export function moveList(binding: InputBinding): { name: string; keys: string }[
     { name: 'Parry, riposte', keys: `${k.parry}, ${h}` },
     { name: 'Guard · Run', keys: `hold ${k.guard} · hold ${k.run}` },
     { name: 'Ultimate', keys: k.ultimate },
+    { name: 'Transform (half meter)', keys: `${k.guard} + ${k.ultimate}` },
   ];
 }

@@ -48,6 +48,22 @@ const FORGE = {
     return w;
   },
 
+  // Hilt of the whip sword only; the blade is drawn by the game (src/game/rendering/whipMesh.ts)
+  urumi() {
+    const w = new Weapon('urumi');
+    const H = w.zone(230, 0.3, 0.09, cord({ len: 0.3, pitch: 0.0044, tall: 0.09, base: [120, 44, 62], twist: 2 }));
+    const G = w.zone(220, 0.3, 0.05, brass({ len: 0.3, age: 0.4 }));
+    const B = w.zone(120, 0.2, 0.05, steel({ len: 0.2, edge: 0, age: 0.3, rough: 0.34 }));
+    w.add(H, lathe(range(18).map((t) => [mix(-0.085, 0.05, t), curve([[0, 0.0142], [0.35, 0.0158], [0.7, 0.0148], [1, 0.0136]])(t)]), { n: 14, sx: 0.88, tall: 0.09, wrap: true, off: 0.1 }));
+    // Crescent guard, horns towards the blade
+    w.add(G, lathe([[0.049, 0.0152], [0.053, 0.0205], [0.06, 0.0205], [0.066, 0.016], [0.078, 0.0135], [0.092, 0.0142], [0.097, 0.0118]], { n: 18, sx: 0.8, tall: 0.05 }));
+    for (const s of [1, -1]) w.add(G, sweep(path3([[0, 0.056, 0.012 * s], [0, 0.05, 0.036 * s], [0, 0.056, 0.06 * s], [0, 0.078, 0.074 * s], [0, 0.1, 0.068 * s]]), { k: 22, n: 8, tall: 0.03, size: (t) => [mix(0.0052, 0.0022, t), mix(0.0062, 0.0026, t)] }));
+    w.add(B, lathe([[0.095, 0.0112], [0.12, 0.0105], [0.135, 0.0085]], { n: 12, sx: 0.5, tall: 0.05 }));
+    // Lotus pommel
+    w.add(G, lathe([[-0.128, 0], [-0.126, 0.0045], [-0.118, 0.009], [-0.112, 0.017], [-0.102, 0.0212], [-0.093, 0.0185], [-0.088, 0.0148], [-0.084, 0.0152]], { n: 24, tall: 0.05, facet: (a) => 1 - 0.09 * Math.abs(Math.sin(a * 4)) }));
+    return w;
+  },
+
   rapier() {
     const w = new Weapon('rapier', { ao: 0.05 });
     const B = w.zone(170, 1, 0.012, steel({ len: 1, edge: 0.0035, age: 0.25, rough: 0.32 }));

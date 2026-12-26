@@ -1,6 +1,7 @@
 import { AttackDef, FIGHTER_PROFILES } from '../types';
 import { Fighter } from '../entities/player';
 import { isFacing } from './movement';
+import { buffOf } from './awaken';
 import { addFocus } from './focus';
 import { traitDamage } from './traits';
 
@@ -86,7 +87,7 @@ export function calculateHitDamage(
 
   const baseDmg = baseDamageOverride !== undefined ? baseDamageOverride : atk.damage;
   const trait = traitDamage(att, def, atk, tag === 'BACKSTAB', reachUsed);
-  const damage = Math.max(1, Math.round(baseDmg * DAMAGE_SCALE * attProf.damageMul * comboMul * readMul * trait));
+  const damage = Math.max(1, Math.round(baseDmg * DAMAGE_SCALE * attProf.damageMul * comboMul * readMul * trait * buffOf(att).damage * buffOf(def).taken));
   const poiseDamage = atk.poiseDamage * attProf.poiseMul * poiseMul;
 
   return { damage, poiseDamage, tag };

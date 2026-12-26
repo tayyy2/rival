@@ -59,6 +59,7 @@ const WEAPON_PROPS: Record<FighterClass, PropSpec | null> = {
   ryukyu: own('sai', 0.5, 0),
   rajput: own('katar', 0.42, 0),
   blaze: null,
+  kalari: own('urumi', 1.5, 0), // The hilt; the blade is drawn by whipMesh.ts
 };
 
 export interface WeaponProp {

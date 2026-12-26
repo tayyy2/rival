@@ -515,6 +515,24 @@ function ryukyu(): Show {
   };
 }
 
+/** The ribbon itself is the show: a breath of air with every turn of it, and dust where it comes down. */
+function kalari(): Show {
+  const blows = hits('kalari');
+  const last = blows[blows.length - 1];
+  return {
+    end: 1.9,
+    cues: [
+      ...heels(0.22, 0.46),
+      ...blows.slice(0, -1).map((at): Show['cues'][number] => [at, (c) => c.puff(c.mark(0, 0, -0.4), 3, 1.6)]),
+      [last, (c) => c.slam(c.mark(), 0.7)],
+    ],
+    draw: (c) => {
+      blows.slice(0, -1).forEach((at, i) => c.sweep(AIR, c.own(0, 1 + (i % 2) * 0.25, 0.3), at, 0.2, 2.2, i % 2 ? 1 : -1, i % 2 ? 0.25 : -0.2));
+      c.cut(STEEL, c.mark(0, 1.1, -0.2), last, 0.3, 3.4, { yaw: c.line, roll: -1.1, wide: 2 });
+    },
+  };
+}
+
 /** Rajput: a point, a wheel, a cross, and two points together. */
 function rajput(): Show {
   const [point, wheel, cross, last] = hits('rajput');
@@ -636,4 +654,5 @@ export const ULTIMATE_SHOWS: Record<FighterClass, Show> = {
   crusader: crusader(),
   ryukyu: ryukyu(),
   rajput: rajput(),
+  kalari: kalari(),
 };

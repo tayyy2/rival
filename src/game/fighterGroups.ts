@@ -14,6 +14,7 @@ export const GROUP_OF: Record<FighterClass, FighterGroup> = {
   fencer: 'Swords',
   corsair: 'Swords',
   gladiator: 'Swords',
+  kalari: 'Swords',
   warden: 'Polearms',
   kensai: 'Polearms',
   monk: 'Polearms',

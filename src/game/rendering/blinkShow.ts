@@ -45,6 +45,7 @@ const SHOWS: Record<FighterClass, BlinkShow> = {
   impi: { off: dust(5, 1.8), on: dust(7, 2.2) },
   crusader: { off: dust(6, 1.8), on: dust(8, 2.4) },
   ryukyu: { off: dust(3, 1.2), on: dust(4, 1.4) },
+  kalari: { off: dust(4, 1.4), on: dust(5, 1.8) },
   rajput: { off: dust(4, 1.6), on: dust(5, 1.8) },
   // The scorched line on the floor comes with his fists
   blaze: { off: sparks(5, 3.4), on: sparks(4, 2.6) },

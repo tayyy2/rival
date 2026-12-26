@@ -31,9 +31,10 @@ import {
   getUltimateDef,
 } from '../game/types';
 import { getTrait } from '../game/combat/traits';
+import { AWAKEN, FORMS } from '../game/combat/awaken';
 import { FLASH } from '../game/combat/movement';
 import { ClassDetails, ClassGrid } from './ClassCard';
-import { bindingLabel, controlsLine } from './controls';
+import { bindingLabel, controlsLine, keysFor } from './controls';
 import { TrainingPanel } from './TrainingPanel';
 
 interface GameHudProps {
@@ -178,6 +179,8 @@ export function GameHud({
               <span aria-hidden="true">·</span>
               <span>Same-Screen PvP, CPU & Training</span>
             </div>
+            {/* The licence of the music asks for this line */}
+            <div className="text-[10px] text-[#ede4d4]/45">Music: Kevin MacLeod (incompetech.com), CC BY 4.0</div>
           </div>
 
           <div className="pointer-events-auto flex items-center gap-2.5">
@@ -204,7 +207,7 @@ export function GameHud({
         {/* Side Fighter Selectors (Center remains completely open for live 3D arena showcase!) */}
         <div className="my-auto flex items-center justify-between gap-4 py-2">
           {/* P1 Card */}
-          <div data-nav-zone="p1" className="pointer-events-auto w-[238px] rounded-xl border border-[#2de1c2]/35 bg-[#171311]/88 p-3 md:w-[350px]">
+          <div data-nav-zone="p1" className="pointer-events-auto w-[238px] rounded-xl border border-[#2de1c2]/35 bg-[#171311]/88 p-3 md:w-[clamp(350px,31vw,440px)]">
             <div className="mb-2 flex items-center justify-between">
               <div className="flex items-baseline gap-2">
                 <span className="font-display text-2xl font-extrabold italic text-[#2de1c2]">P1</span>
@@ -235,7 +238,7 @@ export function GameHud({
           </div>
 
           {/* P2 / CPU Card */}
-          <div data-nav-zone="p2" className="pointer-events-auto w-[238px] rounded-xl border border-[#f05d4f]/35 bg-[#171311]/88 p-3 md:w-[350px]">
+          <div data-nav-zone="p2" className="pointer-events-auto w-[238px] rounded-xl border border-[#f05d4f]/35 bg-[#171311]/88 p-3 md:w-[clamp(350px,31vw,440px)]">
             <div className="mb-2 flex items-center justify-between">
               <div className="flex items-baseline gap-2">
                 <span className="font-display text-2xl font-extrabold italic text-[#f05d4f]">
@@ -304,7 +307,7 @@ export function GameHud({
                 <div className="mb-1 font-bold text-[#2de1c2]">Player 1 (Keyboard)</div>
                 <div>Move: WASD · Jump: Space · Dodge: LShift (hold = Run)</div>
                 <div>Light: F / J / LMB · Heavy: G / K / RMB</div>
-                <div>Guard (hold): C / H · Parry: V / L · Ult: R</div>
+                <div>Guard (hold): C / H · Parry: V / L · Ult: R · Transform: C + R</div>
                 <div>Blink: C + Move · Throw: C + F · Break throw: V</div>
                 <div>Flash escape: LShift while being hit (3 charges)</div>
                 <div>Air attack: Space, F / G · Dash attack: Dodge or Run, F / G</div>
@@ -314,7 +317,7 @@ export function GameHud({
                 <div className="mb-1 font-bold text-[#f05d4f]">Player 2 (Keyboard Backup)</div>
                 <div>Move: Arrow Keys · Jump: Enter / Num0 · Dodge: RShift (hold = Run)</div>
                 <div>Light: I / Num1 · Heavy: O / Num2</div>
-                <div>Guard (hold): P / Num3 · Parry: [ / Num5 · Ult: U / Num4</div>
+                <div>Guard (hold): P / Num3 · Parry: [ / Num5 · Ult: U / Num4 · Transform: P + U</div>
                 <div>Blink: P + Move · Throw: P + I · Break throw: [</div>
                 <div>Flash escape: RShift while being hit (3 charges)</div>
                 <div>Air attack: Enter, I / O · Dash attack: Dodge or Run, I / O</div>
@@ -324,7 +327,7 @@ export function GameHud({
                 <div className="mb-1 font-bold text-[#ffd166]">Controllers (1 or 2 Pads)</div>
                 <div>Move: Left Stick / D-pad · Run (hold): RT · Jump: A · Dodge: B</div>
                 <div>Light: X · Heavy: Y</div>
-                <div>Guard (hold): RB · Parry: LB · Ult: LT</div>
+                <div>Guard (hold): RB · Parry: LB · Ult: LT · Transform: RB + LT</div>
                 <div>Blink: RB + Stick · Throw: RB + X · Break throw: LB</div>
                 <div>Flash escape: B while being hit (3 charges)</div>
                 <div>Air attack: A, X / Y · Dash attack: Dodge or Run, X / Y</div>
@@ -422,6 +425,9 @@ export function GameHud({
     const stamRatio = Math.max(0, f.stamina / f.maxStamina);
     const focRatio = Math.max(0, f.focus / f.maxFocus);
     const focusReady = f.focus >= f.maxFocus;
+    const awake = f.formRatio > 0;
+    const formColor = `#${FORMS[f.fighterClass].color.toString(16).padStart(6, '0')}`;
+    const keys = keysFor(f.binding);
 
     return (
       <div
@@ -489,7 +495,7 @@ export function GameHud({
             })}
           </div>
           <div
-            className="h-1.5 w-24 overflow-hidden rounded-sm bg-[#0d0a09]"
+            className="relative h-1.5 w-24 overflow-hidden rounded-sm bg-[#0d0a09]"
             style={focusReady ? { boxShadow: '0 0 8px rgba(255,209,102,0.75)' } : undefined}
           >
             <div
@@ -498,9 +504,11 @@ export function GameHud({
                 width: '100%',
                 transformOrigin: isRight ? 'right' : 'left',
                 transform: `scaleX(${focRatio})`,
-                backgroundColor: focusReady ? '#ffd166' : '#c99c52',
+                backgroundColor: focusReady ? '#ffd166' : f.formReady ? '#e6b95e' : '#c99c52',
               }}
             />
+            {/* From here on the fighter can transform */}
+            <div className="absolute inset-y-0 w-px bg-[#f4efe6]/80" style={{ left: `${(AWAKEN.cost / f.maxFocus) * 100}%` }} />
           </div>
         </div>
 
@@ -511,12 +519,26 @@ export function GameHud({
           {f.exhausted && <span className="text-[#f59e0b]">Exhausted</span>}
           {f.guarding && <span className="text-[#60a5fa]">Guard</span>}
           {f.staggered && <span className="text-[#ffd166]">Staggered</span>}
-          {focusReady && (
-            <span className={`text-[#ffd166] ${isRight ? 'mr-auto' : 'ml-auto'}`}>
-              Ultimate Ready [{f.binding.startsWith('pad') ? 'LT' : f.binding === 'arrows' ? 'U' : 'R'}]
-            </span>
-          )}
+          <span className={`flex gap-2 ${isRight ? 'mr-auto' : 'ml-auto'}`}>
+            {f.formReady && f.binding !== 'cpu' && <span className="text-[#f4efe6]">Transform [{keys.guard}+{keys.ultimate}]</span>}
+            {focusReady && <span className="text-[#ffd166]">Ultimate{f.binding === 'cpu' ? ' Ready' : ` [${keys.ultimate}]`}</span>}
+          </span>
         </div>
+
+        {/* Name and remaining time of the form */}
+        {awake && (
+          <div className={`mb-0.5 flex items-center gap-2 ${isRight ? 'flex-row-reverse' : ''}`}>
+            <span className="font-display text-sm font-extrabold italic leading-none" style={{ color: formColor }}>
+              {f.formName}
+            </span>
+            <div className="h-1.5 flex-1 overflow-hidden rounded-sm bg-[#0d0a09]">
+              <div
+                className="h-full w-full"
+                style={{ transformOrigin: isRight ? 'right' : 'left', transform: `scaleX(${Math.min(1, f.formRatio)})`, backgroundColor: formColor }}
+              />
+            </div>
+          </div>
+        )}
       </div>
     );
   };

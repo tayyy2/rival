@@ -5,7 +5,10 @@ import { ULTIMATE_MOTIONS } from '../combat/ultimates';
 import { Fighter } from '../entities/player';
 import { CombatEffects } from './effects';
 import { ShapeName, createUltimateShapes } from './ultimateShapes';
+import { AFTERGLOW, cueGrand, drawForm, drawGrand, openForm } from './grandShow';
+import { Spirits } from './spirits';
 import { Cast, ULTIMATE_SHOWS } from './ultimateShows';
+import { AWAKEN } from '../combat/awaken';
 import { createCrackMaterial, createInkMaterial, createRingMaterial, createStreakMaterial, vfxTextures } from './vfxShaders';
 
 const _a = new THREE.Vector3();
@@ -129,6 +132,11 @@ export class UltimateVfxSystem {
   /** Off at the lowest render quality: drops the outlines. */
   public rich = true;
   public readonly effects: CombatEffects;
+  /** Giant weapons, auras and seals made of light. */
+  public readonly spirits = new Spirits();
+  private time = 0;
+  /** Opening of a form, counted down to the moment it breaks out. */
+  private readonly opening: [number, number] = [0, 0];
   private readonly slots: [Slot, Slot];
   private readonly waves: Piece[];
   private readonly cracks: Piece[];
@@ -140,6 +148,7 @@ export class UltimateVfxSystem {
 
   constructor(effects: CombatEffects) {
     this.effects = effects;
+    this.group.add(this.spirits.group);
 
     const crescent = this.keep(crescentGeometry());
     const ground = this.keep(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).rotateY(Math.PI));
@@ -148,7 +157,7 @@ export class UltimateVfxSystem {
       m.renderOrder = order;
       return m;
     };
-    this.waves = pool(5, this.group, () => mesh(crescent, this.keep(createStreakMaterial()), 5));
+    this.waves = pool(9, this.group, () => mesh(crescent, this.keep(createStreakMaterial()), 5));
     this.cracks = pool(9, this.group, () => mesh(ground, this.keep(createCrackMaterial()), 1));
     this.shapes = createUltimateShapes();
     Object.values(this.shapes).forEach((g) => this.keep(g));
@@ -201,6 +210,21 @@ export class UltimateVfxSystem {
     for (const list of [this.waves, this.cracks]) list[0].mesh.visible = visible;
     this.solids[0].mesh.visible = this.solids[0].line.visible = visible;
     this.slots[0].target.visible = visible;
+    this.spirits.setCompileWarmup(visible);
+  }
+
+  /** The fighter calls up its form. */
+  public awaken(f: Fighter): void {
+    this.opening[f.id] = AWAKEN.burst;
+  }
+
+  /** How far an ultimate lights up the body of the one who performs it, 0..1. */
+  public glow(f: Fighter): number {
+    const s = this.slots[f.id];
+    if (!s.live || s.cast.f !== f) return 0;
+    const blows = getUltimateDef(f.fighterClass).multiHit!;
+    const last = blows[blows.length - 1];
+    return 0.85 * smooth(s.clock / 0.2) * (1 - smooth((s.clock - last) / 0.6));
   }
 
   // ---------------------------------------------------------------- Building blocks
@@ -283,7 +307,24 @@ export class UltimateVfxSystem {
     p.to.setScalar(r * 1.5);
     p.vel.set(Math.sin(axis) * 1.2, 0, Math.cos(axis) * 1.2);
     p.power = 0.42;
+    p.u.uVivid.value = 0;
     p.u.uColor.value.setHex(AIR_CUT);
+    p.u.uSeed.value = Math.random();
+  }
+
+  /** A crescent as wide as the stage that keeps flying after the blow. */
+  public bigCut(at: THREE.Vector3, axis: number, roll: number, size: number, color: number): void {
+    const r = 1.7 * size;
+    const p = this.start(this.waves, 0.42, at.x - Math.sin(axis) * r * 0.9, at.y, at.z - Math.cos(axis) * r * 0.9);
+    p.mesh.rotation.set(0, axis, roll, 'YXZ');
+    p.from.setScalar(r * 0.8);
+    p.to.setScalar(r * 1.7);
+    p.vel.set(Math.sin(axis) * 5, 0, Math.cos(axis) * 5);
+    p.power = 0.95;
+    // A deeper colour, or it would turn white in front of the sky
+    const { r: red, g, b } = p.u.uColor.value.setHex(color) as THREE.Color;
+    p.u.uColor.value.setRGB(red ** 1.4, g ** 1.4, b ** 1.4);
+    p.u.uVivid.value = 1;
     p.u.uSeed.value = Math.random();
   }
 
@@ -294,6 +335,8 @@ export class UltimateVfxSystem {
       for (const p of list) p.mesh.visible = false;
     }
     this.clearProps();
+    this.spirits.clear(0);
+    this.opening.fill(0);
     for (const s of this.slots) {
       s.live = false;
       s.target.visible = false;
@@ -308,6 +351,13 @@ export class UltimateVfxSystem {
   public update(fighters: [Fighter, Fighter], camera: THREE.Camera, dt: number): void {
     this.view.copy(camera.quaternion);
     if (this.solidsUsed > 0) this.clearProps();
+    this.time += dt;
+    this.spirits.clear(dt, camera);
+    for (const f of fighters) {
+      const left = this.opening[f.id];
+      if (left > 0 && (this.opening[f.id] = Math.max(0, left - dt)) === 0 && f.formRise > 0) openForm(this, f);
+      drawForm(this, f, this.time, dt);
+    }
     for (let i = 0; i < 2; i++) this.updateSlot(this.slots[i], fighters[i], dt);
 
     for (const p of this.waves) {
@@ -344,10 +394,12 @@ export class UltimateVfxSystem {
       s.cast.begin(f, atk.trailColor);
     }
     if (!s.live) return;
+    const { windup, multiHit } = getUltimateDef(f.fighterClass);
+    const blows = multiHit!;
     const from = s.clock;
     // Lines and dust fade in their own time once the fighter has moved on
     const t = atk ? f.attackTime : from + dt;
-    if (f.dead || s.cast.f !== f || t > show.end) {
+    if (f.dead || s.cast.f !== f || t > Math.max(show.end, blows[blows.length - 1] + AFTERGLOW)) {
       s.target.visible = false;
       s.live = false;
       return;
@@ -356,10 +408,11 @@ export class UltimateVfxSystem {
     s.cast.t = t;
     for (const [at, run] of show.cues) if (at > from && at <= t) run(s.cast);
     show.draw?.(s.cast);
+    cueGrand(s.cast, from, t);
+    drawGrand(s.cast);
 
-    const { windup, multiHit } = getUltimateDef(f.fighterClass);
     const { area } = ULTIMATE_MOTIONS[f.fighterClass];
-    const last = multiHit![multiHit!.length - 1];
+    const last = blows[blows.length - 1];
     s.target.visible = area.kind === 'mark' && t < last + 0.2;
     if (area.kind === 'mark') {
       s.target.position.x = f.ultAimX;
@@ -372,5 +425,6 @@ export class UltimateVfxSystem {
 
   public dispose(): void {
     this.disposables.forEach((d) => d.dispose());
+    this.spirits.dispose();
   }
 }

@@ -1,19 +1,18 @@
 import { FighterClass } from '../types';
 import { FIGHTER_SOUNDS } from './fighterSounds';
+import { Music } from './music';
 import { CLIPS, ClipGroup } from './soundBank';
 
 const BANK_URL = '/assets/audio/fight.wav';
-/** Light attacks are only shouted now and then, at least this many seconds apart. */
-const SHOUT_GAP = 1.6;
 
 export class CombatAudio {
   private bank: AudioBuffer | null = null;
   private readonly lastClip = new Map<ClipGroup, number>();
-  private readonly lastShout: [number, number] = [-9, -9];
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private masterGain: GainNode | null = null;
   public muted = false;
+  public readonly music = new Music();
 
   public unlock(): void {
     if (!this.ctx) {
@@ -29,6 +28,7 @@ export class CombatAudio {
       limiter.attack.value = 0.002;
       limiter.release.value = 0.12;
       this.masterGain.connect(limiter).connect(this.ctx.destination);
+      this.music.attach(this.ctx, this.muted);
       this.createNoiseBuffer();
       void this.loadBank(this.ctx);
     }
@@ -74,8 +74,8 @@ export class CombatAudio {
     return true;
   }
 
-  /** The fighter's own weapon and voice; the weapon is at its loudest `peakIn` seconds from now. */
-  public playSwing(slot: 0 | 1, cls: FighterClass, heavy: boolean, peakIn = 0, pitch = 1): void {
+  /** The fighter's own weapon, at its loudest `peakIn` seconds from now. */
+  public playSwing(cls: FighterClass, heavy: boolean, peakIn = 0, pitch = 1): void {
     if (!this.ready() || !this.ctx) return;
     if (!this.bank) {
       this.playWhoosh(heavy, pitch);
@@ -83,11 +83,6 @@ export class CombatAudio {
     }
     const s = FIGHTER_SOUNDS[cls];
     for (const [group, rate = 1, gain = 1] of heavy ? s.heavy : s.light) this.clip(group, rate * pitch, gain * (heavy ? 1.15 : 0.9), peakIn);
-    const now = this.ctx.currentTime;
-    if (heavy ? now - this.lastShout[slot] > 0.5 : now - this.lastShout[slot] > SHOUT_GAP && Math.random() < 0.45) {
-      this.lastShout[slot] = now;
-      this.clip(heavy ? `${s.voice}Big` : s.voice, s.pitch, heavy ? 0.85 : 0.6);
-    }
   }
 
   /** What the attacker's weapon does to a body, over the thump of `playHit`. */
@@ -96,18 +91,14 @@ export class CombatAudio {
     for (const [group, rate = 1, gain = 1] of s.hit) this.clip(group, rate * (heavy ? 0.9 : 1.05), gain * (heavy ? 1.3 : 0.95));
   }
 
-  /** The shout that opens an ultimate. */
-  public playUltimateCry(slot: 0 | 1, cls: FighterClass): void {
-    if (!this.ctx) return;
-    if (cls === 'blaze') this.clip('fireUlt', 1, 1);
-    const s = FIGHTER_SOUNDS[cls];
-    this.lastShout[slot] = this.ctx.currentTime;
-    if (s.voice === 'f1' || s.voice === 'f2' || s.voice === 'f3') this.clip(`${s.voice}Big`, s.pitch * 0.92, 1.2);
-    else this.clip(`${s.voice}Ult`, s.pitch, 1.1);
+  /** Blaze's fists catch fire as an ultimate opens. */
+  public playIgnition(): void {
+    this.clip('fireUlt');
   }
 
   public setMuted(mute: boolean): void {
     this.muted = mute;
+    this.music.setMuted(mute);
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.45, this.ctx.currentTime, 0.03);
     }
@@ -508,6 +499,16 @@ export class CombatAudio {
     src.stop(t + length + 0.05);
   }
 
+  /** An awakened form: a breath drawn in, a boom, and a chord that hangs in the air. */
+  public playAwaken(): void {
+    if (!this.ready()) return;
+    this.air(260, 3800, 0.24, 0.4, 0.46);
+    this.tone('sine', 60, 180, 0.3, 0.38, 0.46);
+    this.tone('sine', 128, 30, 0.85, 0.01, 1.1, 0.42);
+    this.air(2600, 180, 0.4, 0.01, 0.9, 0.42);
+    [196, 293.7, 392, 587.3].forEach((f, i) => this.tone('triangle', f, f * 1.005, 0.13 / (1 + i * 0.35), 0.05, 1.5, 0.42 + i * 0.03));
+  }
+
   /** The world drops away under the last blow, then a tail that belongs to the weapon. */
   public playFinisher(family: 'blade' | 'greatsword' | 'crusher' | 'polearm' | 'staff'): void {
     if (!this.ready()) return;
@@ -565,6 +566,7 @@ export class CombatAudio {
   }
 
   public dispose(): void {
+    this.music.dispose();
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

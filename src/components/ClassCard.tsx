@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { Shuffle } from 'lucide-react';
 import { getTrait } from '../game/combat/traits';
-import { FIGHTER_GROUPS, GROUP_OF, fightersIn } from '../game/fighterGroups';
+import { FIGHTER_GROUPS, fightersIn } from '../game/fighterGroups';
 import { FIGHTER_CLASSES, FIGHTER_PROFILES, FighterClass, getUltimateDef } from '../game/types';
 
 type Stat = [label: string, value: (c: FighterClass) => number];
@@ -19,6 +19,8 @@ const RANGES = STATS.map(([, value]) => {
   return [Math.min(...all), Math.max(...all)] as const;
 });
 
+const ORDER = FIGHTER_GROUPS.flatMap(fightersIn);
+
 interface ClassGridProps {
   /** 0 = P1 colours, 1 = P2 colours. */
   slot: 0 | 1;
@@ -27,69 +29,64 @@ interface ClassGridProps {
   onSelect: (c: FighterClass) => void;
 }
 
-export function ClassGrid({ slot, selected, accent, onSelect }: ClassGridProps) {
-  const [group, setGroup] = useState(GROUP_OF[selected]);
-  // A random pick or a rematch may land in another group
-  useEffect(() => setGroup(GROUP_OF[selected]), [selected]);
+/** The mouse has to lie still on a picture this long (ms) to choose it, so crossing the grid changes nothing. */
+const MOUSE_REST = 120;
 
+/** Every fighter on one page, kept together by kind of weapon. Pointing at one chooses it; Random waits for a press. */
+export function ClassGrid({ slot, selected, accent, onSelect }: ClassGridProps) {
+  const rest = useRef(0);
+  useEffect(() => () => window.clearTimeout(rest.current), []);
+
+  const pick = (c: FighterClass) => {
+    window.clearTimeout(rest.current);
+    if (c !== selected) onSelect(c);
+  };
+  const point = (c: FighterClass) => {
+    window.clearTimeout(rest.current);
+    if (c !== selected) rest.current = window.setTimeout(() => onSelect(c), MOUSE_REST);
+  };
   const pickRandom = () => {
     const others = FIGHTER_CLASSES.filter((c) => c !== selected);
     onSelect(others[Math.floor(Math.random() * others.length)]);
   };
-  const tile = 'class-tile relative aspect-[6/7] rounded-md border-2 transition-[border-color,transform] hover:z-10 hover:scale-105';
+  const tile = 'class-tile relative aspect-[7/8] rounded border-2';
   return (
-    <>
-      <div className="mb-1.5 flex flex-wrap justify-between gap-1" role="group" aria-label="Fighter category">
-        {FIGHTER_GROUPS.map((g) => (
+    <div className="mb-2 grid grid-cols-6 gap-[3px] md:grid-cols-9" onMouseLeave={() => window.clearTimeout(rest.current)}>
+      {ORDER.map((c) => {
+        const active = selected === c;
+        const { name } = FIGHTER_PROFILES[c];
+        return (
           <button
-            key={g}
-            aria-pressed={group === g}
-            onClick={() => setGroup(g)}
-            className={`rounded px-1.5 py-1 text-[11px] font-semibold leading-none transition-colors ${
-              group === g ? 'text-[#1a1510]' : 'bg-[#211c19] text-[#ede4d4]/75 hover:text-[#f4efe6]'
-            }`}
-            style={group === g ? { backgroundColor: accent } : undefined}
+            key={c}
+            aria-label={name}
+            aria-pressed={active}
+            data-name={name}
+            data-nav-pick=""
+            onClick={() => pick(c)}
+            onMouseMove={(e) => {
+              if (e.movementX || e.movementY) point(c);
+            }}
+            className={`${tile} ${active ? 'z-10' : 'border-[#f4efe6]/15 hover:border-[#f4efe6]/70'}`}
+            style={active ? { borderColor: accent, boxShadow: `0 0 10px ${accent}99` } : undefined}
           >
-            {g}
+            <img
+              src={`/assets/portraits/${c}_${slot}.webp`}
+              alt=""
+              draggable={false}
+              className={`h-full w-full rounded-[2px] object-cover ${active ? '' : 'brightness-[.82]'}`}
+            />
           </button>
-        ))}
-      </div>
-      {/* Every group takes the same two rows, so the card keeps its height; the others stay loaded but hidden */}
-      {FIGHTER_GROUPS.map((g) => (
-        <div key={g} className={group === g ? 'mb-2 grid grid-cols-5 grid-rows-2 gap-1' : 'hidden'}>
-          {fightersIn(g).map((c) => {
-            const active = selected === c;
-            const { name } = FIGHTER_PROFILES[c];
-            return (
-              <button
-                key={c}
-                aria-label={name}
-                aria-pressed={active}
-                data-name={name}
-                onClick={() => onSelect(c)}
-                className={`${tile} ${active ? 'z-10' : 'border-[#f4efe6]/15 hover:border-[#f4efe6]/70'}`}
-                style={active ? { borderColor: accent, boxShadow: `0 0 10px ${accent}99` } : undefined}
-              >
-                <img
-                  src={`/assets/portraits/${c}_${slot}.webp`}
-                  alt=""
-                  draggable={false}
-                  className={`h-full w-full rounded-[4px] object-cover ${active ? '' : 'brightness-[.82]'}`}
-                />
-              </button>
-            );
-          })}
-          <button
-            aria-label="Random"
-            data-name="Random"
-            onClick={pickRandom}
-            className={`${tile} flex items-center justify-center border-[#f4efe6]/15 bg-[#211c19] hover:border-[#f4efe6]/70`}
-          >
-            <Shuffle className="h-5 w-5 text-[#d9a552]" />
-          </button>
-        </div>
-      ))}
-    </>
+        );
+      })}
+      <button
+        aria-label="Random"
+        data-name="Random"
+        onClick={pickRandom}
+        className={`${tile} flex items-center justify-center border-[#f4efe6]/15 bg-[#211c19] hover:border-[#f4efe6]/70`}
+      >
+        <Shuffle className="h-4 w-4 text-[#d9a552]" />
+      </button>
+    </div>
   );
 }
 

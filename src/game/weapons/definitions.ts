@@ -16,6 +16,8 @@ export interface WeaponSpec {
   weightClass: 'light' | 'medium' | 'heavy';
   /** Shield on the left arm: metres across at scale=1. */
   shield?: number;
+  /** Metres of limber blade that swing behind the hand; `bladeLength` is then how far a stretched one strikes. */
+  whip?: number;
   /** Fraction of attack windup during which the fighter can feint-cancel into guard/parry. */
   feintCutoff: number;
 }
@@ -352,6 +354,18 @@ export const WEAPON_SPECS: Record<FighterClass, WeaponSpec> = {
     clashRadius: 0.9,
     weightClass: 'light',
     feintCutoff: 0.58,
+  },
+  kalari: {
+    id: 'kalari',
+    name: 'Urumi Whip Sword',
+    twoHanded: false,
+    bladeLength: 1.5,
+    leftGripBack: 0,
+    leftGripFront: 0,
+    clashRadius: 1.05,
+    weightClass: 'light',
+    whip: 1.95,
+    feintCutoff: 0.56,
   },
   blaze: {
     id: 'blaze',

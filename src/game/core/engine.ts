@@ -77,6 +77,7 @@ import {
 } from '../combat/movement';
 import { ULTIMATE_MOTIONS, checkUltimateHit, followRise, markUltimate, runSpeed, trackUltimate, ultimateDrag, wheelRound } from '../combat/ultimates';
 import { DAMAGE_SCALE, applyBladeClash, calculateHitDamage } from '../combat/damage';
+import { AWAKEN, FORMS, FORM_BLURB, buffOf, canAwaken, formGlow, isAwake, startAwaken, tickAwaken } from '../combat/awaken';
 import { addFocus } from '../combat/focus';
 import { setAblaze, tickAblaze } from '../combat/fire';
 import { THROW, clearGrapple, startThrow, tickThrow } from '../combat/grapple';
@@ -230,6 +231,7 @@ export class StrikeboundEngine {
   private readonly staminaCallbacks: StaminaCallbacks;
 
   private onResizeBound: () => void;
+  private readonly wakeAudio = () => this.audio.unlock();
   private onContextLostBound: (e: Event) => void;
 
   private readonly COMBO_WINDOW = 3.5;
@@ -350,6 +352,8 @@ export class StrikeboundEngine {
     this.onResizeBound = this.handleResize.bind(this);
     this.onContextLostBound = (e: Event) => e.preventDefault();
     window.addEventListener('resize', this.onResizeBound);
+    // Browsers only allow sound after a touch, so the menu music starts with the first one
+    for (const e of ['pointerdown', 'keydown']) window.addEventListener(e, this.wakeAudio);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
 
     this.loop = new GameLoop(
@@ -732,7 +736,7 @@ export class StrikeboundEngine {
       this.director.startUltimate(f);
       this.audio.playUltimate();
       this.audio.playUltimateCharge();
-      this.audio.playUltimateCry(f.id, f.fighterClass);
+      if (f.fighterClass === 'blaze') this.audio.playIgnition();
       const prof = FIGHTER_PROFILES[f.fighterClass];
       if (ULTIMATE_MOTIONS[f.fighterClass].beats[0] === 'cut') this.audio.playUltimateDraw();
       this.input.rumble(f.binding, 0.85, 1.0, 420);
@@ -760,7 +764,7 @@ export class StrikeboundEngine {
     }
     if (this.swingHeard[f.id] || f.charging || f.attackTime < contactTime(atk) - SWING_LEAD) return;
     this.swingHeard[f.id] = true;
-    this.audio.playSwing(f.id, f.fighterClass, atk.isHeavy, Math.max(0, contactTime(atk) - f.attackTime), atk.id === 'light2' ? 1.08 : atk.id === 'light3' ? 0.94 : 1);
+    this.audio.playSwing(f.fighterClass, atk.isHeavy, Math.max(0, contactTime(atk) - f.attackTime), atk.id === 'light2' ? 1.08 : atk.id === 'light3' ? 0.94 : 1);
   }
 
   /** Time stands still for a heavy attack while its button is held. */
@@ -840,7 +844,7 @@ export class StrikeboundEngine {
         if (atk.id === 'ultimate') {
           this.soundUltimate(att, ULTIMATE_MOTIONS[att.fighterClass].beats[currentHitIdx], currentHitIdx);
         } else {
-          this.audio.playSwing(att.id, att.fighterClass, true, 0, 1 + currentHitIdx * 0.08);
+          this.audio.playSwing(att.fighterClass, true, 0, 1 + currentHitIdx * 0.08);
         }
         att.didHitThisSwing = false;
       } else {
@@ -1258,6 +1262,9 @@ export class StrikeboundEngine {
       }
     }
 
+    if (this.phase === 'fighting' && tickAwaken(f, dt)) {
+      this.effects.spawnRing(f.x, 0.06, f.z, FORMS[f.fighterClass].color, 2.4, 0.4, 0.4);
+    }
     tickParryState(f, dt);
     tickStaminaAndPosture(f, inp.guardHeld, dt);
 
@@ -1286,6 +1293,11 @@ export class StrikeboundEngine {
       });
       f.rig.setTrail(false, 0xffd166);
       f.rig.setHitFlash(0);
+      return;
+    }
+
+    if (f.formRise > 0 && f.ragdollTimer <= 0 && !f.throwState) {
+      this.poseAwakening(f, opp, dt);
       return;
     }
 
@@ -1367,6 +1379,14 @@ export class StrikeboundEngine {
       !f.attack || (f.attack.id !== 'ultimate' && f.attackTime > f.attack.activeEnd * 0.92);
 
     if (isFightActive) {
+      // Guard + ultimate = awakened form
+      if (inp.ultimatePressed && inp.guardHeld && canAwaken(f)) {
+        this.input.consume(f.binding, 'ultimate');
+        this.awaken(f);
+        this.poseAwakening(f, opp, dt);
+        return;
+      }
+
       // Ultimate
       if (inp.ultimatePressed && f.focus >= f.maxFocus && !f.attack && f.dodgeTimer <= 0 && f.blinkTimer <= 0) {
         this.input.consume(f.binding, 'ultimate');
@@ -1557,7 +1577,7 @@ export class StrikeboundEngine {
       } else if (f.attack.lungeSpeed < 0) {
         // Strikes first, then springs back out of reach
         const since = f.attackTime - contactTime(f.attack);
-        lunge = since > 0.03 && since < 0.27 ? f.attack.lungeSpeed * prof.speedMul : 0;
+        lunge = since > 0.03 && since < 0.27 ? f.attack.lungeSpeed * prof.speedMul * buffOf(f).speed : 0;
       } else {
         lunge =
           f.attackTime > f.attack.windup * 0.5 && f.attackTime < f.attack.activeEnd
@@ -1598,7 +1618,7 @@ export class StrikeboundEngine {
       );
       const maxSpd =
         (guarding || parrying ? 2.1 : f.exhaustedTimer > 0 ? 2.5 : sprinting ? 4.25 * SPRINT.speedMul : 4.25) *
-        prof.speedMul *
+        prof.speedMul * buffOf(f).speed *
         (f.hobbleTimer > 0 ? HOBBLED : 1) *
         ultimateDrag(opp);
       const tvx = isFightActive && moveMag > 0.05 ? wMoveX * maxSpd : 0;
@@ -1612,7 +1632,7 @@ export class StrikeboundEngine {
       const wantYaw = sprinting ? Math.atan2(wMoveX, wMoveZ) : Math.atan2(opp.x - f.x, opp.z - f.z);
       f.yaw += shortestAngle(f.yaw, wantYaw) * Math.min(1, dt * (sprinting ? 11 : 7.8));
 
-      speedRatio = Math.hypot(f.vx, f.vz) / (4.25 * prof.speedMul);
+      speedRatio = Math.hypot(f.vx, f.vz) / (4.25 * prof.speedMul * buffOf(f).speed);
       if (f.airborne) {
         anim = 'jump';
         animT = THREE.MathUtils.clamp(0.5 - f.vy / (2 * JUMP.speed), 0, 1);
@@ -2122,10 +2142,53 @@ export class StrikeboundEngine {
         this.camera.position,
         dt
       );
+      const { color, hot } = FORMS[f.fighterClass];
+      f.rig.setForm(Math.max(formGlow(f), this.ultimateVfx.glow(f)), color, hot);
     }
     if (slowed) for (const f of this.fighters) this.smoother.restore(f);
     this.ultimateVfx.update(this.fighters, this.camera, dt);
     this.fistFire.update(this.fighters, dt);
+  }
+
+  /** Calls up the form: a breath in which nothing can touch the fighter, then the rival is pushed off. */
+  private awaken(f: Fighter): void {
+    startAwaken(f);
+    const { name, color, kind } = FORMS[f.fighterClass];
+    this.ultimateVfx.awaken(f);
+    this.audio.playAwaken();
+    this.input.rumble(f.binding, 0.7, 0.9, 500);
+    this.addCallout(f.x, 2.7 * f.scale, f.z, name.toUpperCase(), `#${color.toString(16).padStart(6, '0')}`, 1.35, FORM_BLURB[kind]);
+  }
+
+  private poseAwakening(f: Fighter, opp: Fighter, dt: number): void {
+    const at = AWAKEN.rise - f.formRise;
+    f.ragdoll.poseBlend = 0.94;
+    f.vx = f.vz = 0;
+    f.yaw += shortestAngle(f.yaw, Math.atan2(opp.x - f.x, opp.z - f.z)) * Math.min(1, dt * 9);
+    writeMartialPose(f.ragdoll.target, f.x, f.y, f.z, f.yaw, f.scale, {
+      anim: 'victory',
+      t: 0,
+      speedRatio: 0,
+      time: this.simTime,
+      twoHanded: getWeaponSpec(f.fighterClass).twoHanded,
+      fighterClass: f.fighterClass,
+      ragdollOut: f.ragdoll,
+      weaponDirOut: f.ragdoll.weaponDir,
+      weaponEdgeOut: f.ragdoll.weaponEdge,
+    });
+    f.rig.setTrail(false, 0xffffff);
+    f.rig.setHitFlash(0);
+    if (at < AWAKEN.burst || at - dt >= AWAKEN.burst) return;
+    const dx = opp.x - f.x;
+    const dz = opp.z - f.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    if (dist > AWAKEN.reach || opp.dead || opp.iframes > 0 || opp.throwState || opp.attack?.id === 'ultimate') return;
+    opp.vx += (dx / dist) * AWAKEN.push;
+    opp.vz += (dz / dist) * AWAKEN.push;
+    if (opp.airborne || opp.ragdollTimer > 0) return;
+    opp.attack = null;
+    opp.recoverTimer = Math.max(opp.recoverTimer, 0.4);
+    react(opp, 'recoil', opp.recoverTimer, 0.9);
   }
 
   private toFighterHud(f: Fighter, opp: Fighter, w: number, h: number): FighterHudState {
@@ -2150,6 +2213,9 @@ export class StrikeboundEngine {
       maxPosture: f.maxPosture,
       focus: Math.round(f.focus),
       maxFocus: f.maxFocus,
+      formName: FORMS[f.fighterClass].name,
+      formRatio: f.formRise > 0 ? 1 : f.formTimer / AWAKEN.length,
+      formReady: f.focus >= AWAKEN.cost && !isAwake(f),
       flashCharges: f.flashCharges,
       flashProgress: f.flashTimer / FLASH.recharge,
       exhausted: f.exhaustedTimer > 0,
@@ -2247,6 +2313,8 @@ export class StrikeboundEngine {
       this.renderer.render(this.scene, this.camera);
     }
 
+    this.audio.music.follow(this.phase, this.stage);
+
     this.hudTimer += rawDt;
     if (this.hudTimer >= 0.08) {
       this.hudTimer = 0;
@@ -2258,6 +2326,7 @@ export class StrikeboundEngine {
     this.isDisposed = true;
     this.loop.stop();
     window.removeEventListener('resize', this.onResizeBound);
+    for (const e of ['pointerdown', 'keydown']) window.removeEventListener(e, this.wakeAudio);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.input.detach();
     for (const f of this.fighters) {

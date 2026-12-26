@@ -1,4 +1,5 @@
 import { isParryCommitted } from '../combat/block';
+import { canAwaken } from '../combat/awaken';
 import * as THREE from 'three';
 import { AiDifficulty } from '../types';
 import { FighterInput } from '../input';
@@ -114,7 +115,14 @@ export function computeEnemyAiInput(
     out.guardHeld = true;
   }
 
-  if (ai.focus >= ai.maxFocus && dist < 5.2 && !ai.attack && Math.random() < skill * 0.1) {
+  // Half a meter buys a form: taken when there is room for it, sometimes left to grow into an ultimate
+  if (canAwaken(ai) && dist > 2.6 && ai.focus < 72 && Math.random() < skill * 0.012) {
+    out.guardHeld = true;
+    out.ultimatePressed = true;
+    return out;
+  }
+
+  if (ai.focus >= ai.maxFocus && dist < 5.2 && !ai.attack && !out.guardHeld && Math.random() < skill * 0.1) {
     out.ultimatePressed = true;
   }
 
