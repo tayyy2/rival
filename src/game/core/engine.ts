@@ -1354,6 +1354,17 @@ export class StrikeboundEngine {
       return;
     }
 
+    if (f.stunParry && !isParryCommitted(f)) f.stunParry = false;
+    // The next blow of a combo can still be parried by whoever reads its timing
+    if (f.recoverTimer > 0 && inp.parryPressed && f.reaction.kind === 'hit' && f.parryCooldown > 0) {
+      this.input.consume(f.binding, 'parry');
+      tryTriggerParry(f); // Too soon: only makes the wait longer
+    } else if (f.recoverTimer > 0 && inp.parryPressed && f.reaction.kind === 'hit' && !f.airborne) {
+      f.recoverTimer = 0;
+      f.stunParry = true;
+      f.yaw = Math.atan2(opp.x - f.x, opp.z - f.z);
+    }
+
     if (f.recoverTimer > 0) {
       f.recoverTimer -= dt;
       const t = reactionProgress(f.reaction);
@@ -1376,11 +1387,11 @@ export class StrikeboundEngine {
 
     const isFightActive = this.phase === 'fighting';
     const canCancel =
-      !f.attack || (f.attack.id !== 'ultimate' && f.attackTime > f.attack.activeEnd * 0.92);
+      !f.stunParry && (!f.attack || (f.attack.id !== 'ultimate' && f.attackTime > f.attack.activeEnd * 0.92));
 
     if (isFightActive) {
       // Guard + ultimate = awakened form
-      if (inp.ultimatePressed && inp.guardHeld && canAwaken(f)) {
+      if (inp.ultimatePressed && inp.guardHeld && canAwaken(f) && !f.stunParry) {
         this.input.consume(f.binding, 'ultimate');
         this.awaken(f);
         this.poseAwakening(f, opp, dt);
@@ -1388,7 +1399,7 @@ export class StrikeboundEngine {
       }
 
       // Ultimate
-      if (inp.ultimatePressed && f.focus >= f.maxFocus && !f.attack && f.dodgeTimer <= 0 && f.blinkTimer <= 0) {
+      if (inp.ultimatePressed && f.focus >= f.maxFocus && canCancel && !f.attack && f.dodgeTimer <= 0 && f.blinkTimer <= 0) {
         this.input.consume(f.binding, 'ultimate');
         this.startAttack(f, opp, 'ultimate');
       }
@@ -1449,6 +1460,7 @@ export class StrikeboundEngine {
         } else if (!f.attack) {
           const pRes = tryTriggerParry(f);
           if (pRes.triggered) {
+            if (f.stunParry) f.parryWindow = PERFECT_PARRY_TIME + (getTrait(f.fighterClass).parryBonus ?? 0);
             this.audio.playWhoosh(false, 1.48);
             const px = f.x + Math.sin(f.yaw) * 0.55;
             const pz = f.z + Math.cos(f.yaw) * 0.55;
@@ -1595,7 +1607,7 @@ export class StrikeboundEngine {
         f.yaw += THREE.MathUtils.clamp(off, -TRACKING * dt, TRACKING * dt);
       }
       if (f.attack.id === 'heavy_side' && f.attackTime > 0.05 && f.attackTime < f.attack.windup * 0.95) {
-        const side = f.sideStep * 4.4 * prof.speedMul;
+        const side = f.sideStep * 3.2 * prof.speedMul;
         f.vx += Math.cos(f.yaw) * side;
         f.vz -= Math.sin(f.yaw) * side;
       }

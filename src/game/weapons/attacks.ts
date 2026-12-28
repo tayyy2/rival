@@ -694,6 +694,13 @@ const HANDLING: Record<FighterClass, Handling> = {
   },
 };
 
+/**
+ * The duel is about reading a swing and parrying it, so weapons are drawn back long enough to be seen. The cut
+ * itself stays quick. Answers to a parry, strikes from a jump and ultimates keep their own speed.
+ * Seconds, the same for everyone: quick weapons stay quicker than heavy ones by as much as before.
+ */
+const READ = { light: 0.15, heavy: 0.2, recovery: 0.05 };
+
 const round = (x: number, step: number) => Math.round(x / step) * step;
 
 function build(cls: FighterClass, kind: AttackKind): AttackDef {
@@ -709,6 +716,14 @@ function build(cls: FighterClass, kind: AttackKind): AttackDef {
   def.poiseDamage = Math.round(def.poiseDamage * power);
   // Slower swings cover the same ground instead of sliding further
   def.lungeSpeed /= tempo;
+  if (kind === 'riposte' || kind.startsWith('air_')) return def;
+
+  const longer = def.isHeavy ? READ.heavy : READ.light;
+  // The step in starts halfway through the windup, and still covers the same ground
+  if (def.lungeSpeed > 0) def.lungeSpeed *= (def.activeEnd - def.windup / 2) / (def.activeEnd - def.windup / 2 + longer / 2);
+  def.windup += longer;
+  def.activeEnd += longer;
+  def.duration += longer + READ.recovery;
   return def;
 }
 

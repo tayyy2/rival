@@ -5,10 +5,13 @@ import { addFocus } from './focus';
 import { getTrait } from './traits';
 
 /** Contact this soon after pressing parry is a perfect parry; later contact is only a deflection. */
-export const PERFECT_PARRY_TIME = 0.17;
+export const PERFECT_PARRY_TIME = 0.2;
 
 /** After a missed parry the guard stays down until this long after the button press. */
 const PARRY_WHIFF_TIME = 0.55;
+
+/** Pressing again before the next parry is ready makes it wait at least this long: one press in time beats many. */
+const MASH_WAIT = 0.35;
 
 /** A parry is a commitment: while it is out, and just after it misses, a held guard does not block. */
 export function isParryCommitted(f: Fighter): boolean {
@@ -35,6 +38,7 @@ export interface ParryTriggerResult {
  */
 export function tryTriggerParry(def: Fighter): ParryTriggerResult {
   if (def.parryCooldown > 0) {
+    def.parryCooldown = Math.max(def.parryCooldown, MASH_WAIT);
     return { triggered: false, windowDuration: 0, cooldownDuration: 0, penalized: false };
   }
   const spam = Math.min(def.parrySpamCount, 3);
@@ -80,6 +84,7 @@ export function tickParryState(f: Fighter, dt: number): void {
 }
 
 export function applySuccessfulParry(att: Fighter, def: Fighter, comboWindow: number): void {
+  def.stunParry = false;
   def.totalParries++;
   def.parryLandedThisWindow = true;
   def.parrySpamCount = 0;

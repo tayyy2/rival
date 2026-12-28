@@ -115,6 +115,11 @@ export interface Fighter {
   /** Way round the opponent for a circling heavy, +1 = to the fighter's right. */
   sideStep: 1 | -1;
   aiCharge: number;
+  /** Parrying in the middle of a combo: only good timing gets out of it, nothing else does until it lands or fails. */
+  stunParry: boolean;
+  /** The swing it is watching, and how many seconds before contact it answers. */
+  aiSeen: Fighter['attack'];
+  aiReact: number;
   weaponTrace: WeaponTrace;
   didHitThisSwing: boolean;
   /** True after an attack passes its active window without connecting (Punish vulnerable!). */
@@ -264,6 +269,9 @@ export function createFighter(
     charge: 0,
     sideStep: 1,
     aiCharge: 0,
+    stunParry: false,
+    aiSeen: null,
+    aiReact: 0,
     weaponTrace: new WeaponTrace(),
     didHitThisSwing: false,
     whiffRecovering: false,

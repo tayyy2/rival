@@ -86,17 +86,22 @@ export function computeEnemyAiInput(
     // It cannot be outrun: brace for all of it, if seen in time
     if (ai.aiGuardTimer <= 0 && !opp.whiffRecovering && Math.random() < skill * dt * 2.5) ai.aiGuardTimer = Math.max(0, opp.attack.activeEnd - opp.attackTime);
   } else if (opp.attack && dist < 4.5 && ai.stamina > 18 && !opp.whiffRecovering) {
-    const windProg = opp.attackTime / Math.max(0.1, contactTime(opp.attack));
-    if (windProg > 0.38 && windProg < 0.98 && ai.aiGuardTimer <= 0 && !isParryCommitted(ai)) {
+    if (ai.aiSeen !== opp.attack) {
+      // The better the opponent, the closer to the blow it dares to wait
+      ai.aiSeen = opp.attack;
+      ai.aiReact = 0.12 + Math.random() * (0.3 - skill * 0.14);
+    }
+    const left = contactTime(opp.attack) - opp.attackTime;
+    if (left < ai.aiReact && left > 0.01 && ai.aiGuardTimer <= 0 && !isParryCommitted(ai)) {
       const roll = Math.random();
       if (opp.attack.isLow && !ai.airborne && roll < skill * 0.7) {
         // Sweeps are answered with a jump
         out.jumpPressed = true;
         ai.aiGuardTimer = 0;
         ai.aiWantAttack = true;
-      } else if (roll < skill * 0.42 && ai.parryCooldown <= 0) {
+      } else if (roll < skill * 0.52 && ai.parryCooldown <= 0) {
         out.parryPressed = true;
-      } else if (roll >= skill * 0.42 && roll < skill * 0.78) {
+      } else if (roll >= skill * 0.52 && roll < skill * 0.84) {
         // Going over the top of a swing opens the strike on the way down
         if (!opp.attack.isAntiAir && !ai.airborne && Math.random() < 0.3) {
           out.jumpPressed = true;
@@ -198,7 +203,7 @@ export function computeEnemyAiInput(
   }
 
   if (ai.aiDecisionTimer <= 0) {
-    ai.aiDecisionTimer = difficulty === 'legend' ? 0.34 : difficulty === 'master' ? 0.56 : 0.88;
+    ai.aiDecisionTimer = difficulty === 'legend' ? 0.46 : difficulty === 'master' ? 0.72 : 1.05;
     if (Math.random() < 0.36) ai.aiStrafeDir *= -1;
     ai.aiWantAttack = dist < 3.7 && ai.stamina > 26 && Math.random() < 0.32 + skill * 0.45;
   }

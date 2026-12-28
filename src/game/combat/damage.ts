@@ -6,7 +6,7 @@ import { addFocus } from './focus';
 import { traitDamage } from './traits';
 
 /** One place to set how long rounds last. */
-export const DAMAGE_SCALE = 0.82;
+export const DAMAGE_SCALE = 0.9;
 
 export type HitTag = 'NORMAL' | 'BACKSTAB' | 'JUGGLE' | 'LEAP STRIKE' | 'AIR HIT' | 'COUNTER' | 'PUNISH' | 'RIPOSTE' | 'BREAK';
 
